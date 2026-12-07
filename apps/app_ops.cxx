@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <format>
 #include <print>
 #include <utility>
@@ -419,7 +420,7 @@ namespace voilut::app
 
         // 窗值：优先恢复该图的上次窗值，否则 DICOM 默认窗 → p1/p99 自动窗。
         const auto it = state->remembered.find(path);
-        if (it != state->remembered.end())
+        if (state->remember_window && it != state->remembered.end())
         {
             state->window_setting = it->second;
             apply_window(state);
@@ -512,6 +513,10 @@ namespace voilut::app
         meta.value_range = stats.value_range;
         state->level_min = stats.min_value - stats.value_range * 0.05;
         state->level_max = stats.max_value + stats.value_range * 0.05;
+        // 切帧保持用户窗值（AGENTS 约定）：即使新帧值域不包含当前窗位，
+        // 也不要让 apply_window 把它夹回去；仅把滑块范围扩到覆盖当前窗位。
+        state->level_min = std::min(state->level_min, state->window_setting.level);
+        state->level_max = std::max(state->level_max, state->window_setting.level);
         set_width_limits(state, meta);
         state->histogram = frame_histogram(*state->image, frame, stats.min_value,
                                            std::max(stats.max_value, stats.min_value + 1.0),
@@ -537,7 +542,7 @@ namespace voilut::app
 
     void update_hover(AppState *state)
     {
-        if (state->image == nullptr)
+        if (!has_image(*state))
         {
             return;
         }
@@ -630,7 +635,19 @@ namespace voilut::app
             state->detail_future.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready)
         {
-            auto result = state->detail_future.get();
+            std::expected<voilut::PixelRegion, std::string> result;
+            try
+            {
+                result = state->detail_future.get();
+            }
+            catch (const std::exception &error)
+            {
+                result = std::unexpected(std::format("细节读取失败：{}", error.what()));
+            }
+            catch (...)
+            {
+                result = std::unexpected(std::string("细节读取失败：未知异常"));
+            }
             state->detail_inflight = false;
             const bool current = state->detail_request_generation == state->detail_generation &&
                                  state->detail_request_frame == state->frame_index;
@@ -683,6 +700,7 @@ namespace voilut::app
         if (state->region_source == nullptr || !state->detail_enabled || state->loading)
         {
             state->renderer->clear_detail();
+            state->detail_loaded = {};
             state->detail_dirty = false;
             return;
         }
@@ -712,6 +730,7 @@ namespace voilut::app
         if (vp.scale < 0.75)
         {
             state->renderer->clear_detail();
+            state->detail_loaded = {};
             state->detail_dirty = false;
             return;
         }
@@ -786,10 +805,22 @@ namespace voilut::app
         GLFWwindow *window = state->window;
         const uint32_t frame = state->frame_index;
         state->detail_future = std::async(std::launch::async, [source, request, frame, window]() {
-            auto result = source->read_region(static_cast<uint32_t>(request.x),
-                                              static_cast<uint32_t>(request.y),
-                                              static_cast<uint32_t>(request.width),
-                                              static_cast<uint32_t>(request.height), frame);
+            std::expected<voilut::PixelRegion, std::string> result;
+            try
+            {
+                result = source->read_region(static_cast<uint32_t>(request.x),
+                                             static_cast<uint32_t>(request.y),
+                                             static_cast<uint32_t>(request.width),
+                                             static_cast<uint32_t>(request.height), frame);
+            }
+            catch (const std::exception &error)
+            {
+                result = std::unexpected(std::format("细节读取失败：{}", error.what()));
+            }
+            catch (...)
+            {
+                result = std::unexpected(std::string("细节读取失败：未知异常"));
+            }
             if (window != nullptr)
             {
                 glfwPostEmptyEvent();

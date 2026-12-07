@@ -4,6 +4,7 @@
 #include "decode/dicom_decode.h"
 
 #include <algorithm> // std::max
+#include <cmath> // std::abs
 #include <cstdint>
 #include <cstdlib> // std::strtod
 #include <cstring> // std::memcpy
@@ -259,7 +260,8 @@ namespace voilut
                 }
                 window_presets.push_back(WindowSetting{
                     .level = (centers[i] - intercept) / slope + offset,
-                    .width = std::max(widths[i] / slope, 1.0),
+                    // 窗宽恒为正：负 RescaleSlope 时只反转灰度方向，不改变宽度。
+                    .width = std::max(widths[i] / std::abs(slope), 1.0),
                 });
             }
             std::optional<WindowSetting> default_window;

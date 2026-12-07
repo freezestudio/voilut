@@ -33,7 +33,7 @@
   - `image_model.*`：纯计算（统计、直方图、自动窗、ROI 窗、预设窗、拖动调窗），
     必须可在无 GPU 环境下单独测试。
   - `image_renderer.*`：Dawn 管线；`WindowParams` 必须与 `shaders/image.wgsl`
-    的 `WindowParams` 逐字段一致（64 字节，补齐 padding；含细节区域字段）。
+    的 `WindowParams` 逐字段一致（128 字节，补齐 padding；含细节区域字段）。
   - `decode/`：格式分派 + TIFF（libtiff）+ DICOM（GDCM）。
 - `apps/`：可执行入口。UI 只调库，不重复实现映射逻辑。已按职责拆分：
   `app_state.h`（共享状态）、`app_ops.cxx`（窗值/视口/ROI/帧）、
@@ -63,10 +63,12 @@
 - 代码改动后必须 `cmake --build build` 通过，无新增警告。
 - 涉及窗宽窗位数值语义时，至少验证：自动窗、ROI 窗、拖动调窗、预设窗
   四条路径都能改变显示，且 VOI 两种公式的边界值正确。前四项与 VOI 已有 CTest 覆盖，
-  先跑 `ctest --test-dir build --output-on-failure`（window_model_test + decode_test）；
+  先跑 `ctest --test-dir build --output-on-failure`（窗口模型 / TIFF / DICOM /
+  区域源 / 细节缓存共 7 个测试）；
   涉及渲染时再用真实 TIFF/DICOM 图像跑一次 `./build/windower <图像>`。
-- 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，只构建 
-  `voilut_model` + `window_model_test`，秒级完成。
+- 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，构建
+  `voilut_model` + 3 个无依赖测试（window_model / detail_cache / detail_integration），
+  秒级完成。
 - 纯计算逻辑一律放进 `voilut_model`（`imaging/src/image_model.cxx`），
   不要依赖 Dawn / 窗口系统，以便无 GPU 环境下测试。
 - 高 DPI（4K/200%）下 UI 尺寸按系统 content scale 缩放：窗口创建后调用
@@ -108,10 +110,13 @@
   4 个细节矩形、4 个层号、原图尺寸；`mode` 字段区分
   简化公式（默认）与 DICOM 精确公式（C.11.2.1.2.1）。改公式必须同时改
   `display_ratio` 与 WGSL，并在 `tests/window_model_test.cxx` 覆盖两种模式。
-- 大图：`Context` 向 adapter 请求 `min(adapter.maxTextureDimension2D, 16384)`；
-  `ImageRenderer::upload` 返回 `expected`。超过纹理上限时 `upload` 内部按整数倍
-  盒式滤波降采样成预览纹理（`preview_scale()` 供 UI 提示），不要改回“直接报错”
-  或静默空白；内存不足仍必须走错误弹窗。
+- 大图：`Context` 向 adapter 请求 `min(adapter.maxTextureDimension2D, 16384)`，
+  并把 `maxBufferSize` 提到 adapter 上限（Dawn 首次写入会为整层创建 staging buffer，
+  默认 256 MiB 只够约 11585² 的 16 位图像）；
+  `ImageRenderer::upload` 返回 `expected`，先构建新纹理/绑定组，成功后才替换成员，
+  失败时保留旧图像。超过纹理上限时 `upload` 内部按整数倍盒式滤波降采样成预览纹理
+  （`preview_scale()` 供 UI 提示），不要改回“直接报错”或静默空白；
+  内存不足仍必须走错误弹窗。
   真正的分块/虚拟切片（>16k 仍能 1:1 查看细节）尚未实现。
 - mipmap 由 CPU 盒式滤波生成（`r16uint` 不能由采样器生成），着色器按 UV 导数选 LOD；
   缩图质量依赖这条链，不要回退成只读 level 0。

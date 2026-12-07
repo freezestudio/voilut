@@ -1,0 +1,50 @@
+# ============================================================
+# 完整构建门禁（main 分支 / 手动触发）
+# ============================================================
+# model-only CI 只编译纯计算层；这里在 main 上额外验证 Dawn / GDCM /
+# ImGui / apps / 着色器加载与全部 CTest（含 DICOM fixture）。
+# 依赖较重（首次约 800 MB，编译 5~20 分钟），所以不在每个 PR 上跑。
+name: Full build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: linux full build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache third_party
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-full-${{ runner.os }}-${{ hashFiles('scripts/install_dawn.sh', 'scripts/install_gdcm.sh', 'scripts/install_imgui.sh') }}
+
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libtiff-dev ninja-build
+
+      - name: Fetch dependencies
+        run: bash scripts/install_deps.sh
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure

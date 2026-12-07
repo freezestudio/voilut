@@ -66,6 +66,17 @@ int main()
     check(!cache.covers(0.0, 0.0, 100.0, 100.0, 0), "清空后无覆盖");
     check(cache.collect(0, collected) == 0, "清空后收集为空");
 
+    std::printf("6) 请求规划（区域尺寸不一定是 2048²）\n");
+    const auto planned = voilut::app::plan_detail_request(cache, 20000, 2000, 4000.0, 600.0,
+                                                          5280.0, 1320.0, 0);
+    check(planned.has_value(), "大图可见区域生成请求");
+    check(planned.has_value() && planned->width == 1600.0 && planned->height == 900.0,
+          "1280×720 可见区域按 1.25 预取为 1600×900（不是层尺寸 2048）");
+    const auto small = voilut::app::plan_detail_request(cache, 200, 100, 0.0, 0.0, 200.0,
+                                                        100.0, 0);
+    check(small.has_value() && small->width == 200.0 && small->height == 100.0,
+          "小图请求被裁剪到图像尺寸");
+
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

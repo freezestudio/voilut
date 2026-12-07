@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -30,6 +31,7 @@
 #include <GLFW/glfw3.h>
 
 #include "app_ops.h"
+#include "context.h"
 #include "decode/image_decode.h"
 #include "image_model.h"
 #include "region_source.h"
@@ -39,13 +41,14 @@ namespace voilut::app
 {
     namespace
     {
-        /// @brief 超过该边长时走虚拟预览路径（与渲染器请求的纹理上限一致）。
-        constexpr uint32_t kVirtualSourceDimension = 16384;
+        /// @brief 无法查询设备上限时的保守纹理边长（WebGPU 基础档）。
+        constexpr uint32_t kFallbackTextureDimension = 8192;
         /// @brief 虚拟预览纹理的最大边长（有界内存；细节由后续 phase 提供）。
         constexpr uint32_t kVirtualPreviewDimension = 4096;
 
-        /// @brief 解码：小图全量；超大 TIFF 走区域源预览，避免分配整幅像素。
-        std::expected<LoadedImage, std::string> load_for_viewer(const std::string &path)
+        /// @brief 解码：小图全量；超过设备纹理上限的大图走区域源预览，避免分配整幅像素。
+        std::expected<LoadedImage, std::string> load_for_viewer(const std::string &path,
+                                                               uint32_t max_texture_dimension)
         {
             const auto kind = voilut::kind_from_name(path);
             if (!kind)
@@ -61,8 +64,8 @@ namespace voilut::app
                         info.sample_type == voilut::SampleType::Float32 ? 4u : 2u;
                     const uint64_t total_bytes = static_cast<uint64_t>(info.width) * info.height *
                                                  info.frame_count * bytes_per_pixel;
-                    if (info.width > kVirtualSourceDimension ||
-                        info.height > kVirtualSourceDimension ||
+                    if (info.width > max_texture_dimension ||
+                        info.height > max_texture_dimension ||
                         total_bytes > voilut::kMaxDecodeBytes)
                     {
                         auto preview = (*source)->preview(kVirtualPreviewDimension);
@@ -96,8 +99,24 @@ namespace voilut::app
         state->load_path = path;
         state->loading = true;
         GLFWwindow *window = state->window;
-        state->load_future = std::async(std::launch::async, [path, window]() {
-            auto result = load_for_viewer(path);
+        const uint32_t max_texture_dimension =
+            state->context != nullptr ? state->context->max_texture_dimension
+                                      : kFallbackTextureDimension;
+        state->load_future = std::async(std::launch::async,
+                                        [path, window, max_texture_dimension]() {
+            std::expected<LoadedImage, std::string> result;
+            try
+            {
+                result = load_for_viewer(path, max_texture_dimension);
+            }
+            catch (const std::exception &error)
+            {
+                result = std::unexpected(std::format("解码失败：{}", error.what()));
+            }
+            catch (...)
+            {
+                result = std::unexpected(std::string("解码失败：未知异常"));
+            }
             if (window != nullptr)
             {
                 glfwPostEmptyEvent(); // 唤醒主循环（GLFW 允许跨线程调用）
@@ -137,7 +156,19 @@ namespace voilut::app
         {
             return;
         }
-        auto result = state->load_future.get();
+        std::expected<LoadedImage, std::string> result;
+        try
+        {
+            result = state->load_future.get();
+        }
+        catch (const std::exception &error)
+        {
+            result = std::unexpected(std::format("解码失败：{}", error.what()));
+        }
+        catch (...)
+        {
+            result = std::unexpected(std::string("解码失败：未知异常"));
+        }
         state->loading = false;
         if (result)
         {
@@ -184,7 +215,10 @@ namespace voilut::app
             return;
         }
         const long count = static_cast<long>(state->playlist.size());
-        long index = (static_cast<long>(state->playlist_index) + delta) % count;
+        // 加载中再次翻页时，以已排队的 pending 为基准，避免连续按键丢步。
+        const std::size_t base =
+            state->has_pending ? state->pending_index : state->playlist_index;
+        long index = (static_cast<long>(base) + delta) % count;
         if (index < 0)
         {
             index += count;

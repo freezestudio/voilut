@@ -11,12 +11,14 @@
 //   @group(0) @binding(0) WindowParams ：窗位 / 窗宽 / 反色 / 插值开关。
 //   @group(1) @binding(0) texture_2d<u32>：8 / 16 位单通道图像
 //                          （格式 r8uint 或 r16uint，按文件位深选择）。
+//   @group(2) @binding(0) texture_2d_array<u32>：4 层 1:1 细节纹理
+//                          （虚拟切片路径；无细节时 detail_layers 全为 -1）。
 //
 // 【坐标系】
 //   UV 原点在图像左上角，与图像像素坐标一致（顶点缓冲由 C++ 侧提供）。
 // ============================================================
 
-// 窗宽窗位参数：32 字节，与 C++ 侧 voilut::WindowParams 逐字段对应。
+// 窗宽窗位参数：128 字节，与 C++ 侧 voilut::WindowParams 逐字段对应。
 struct WindowParams {
   level: f32,     // 窗位（Window Level）
   width: f32,     // 窗宽（Window Width）
@@ -123,21 +125,23 @@ fn load_detail_value(coord: vec2<i32>, layer: i32) -> f32 {
 }
 
 // 细节区域采样：最近邻 / 双线性。
-fn sample_detail(uv: vec2<f32>, layer: i32) -> f32 {
-  let size = vec2<i32>(textureDimensions(detail, 0));
+// size 是「已上传区域的宽高」，不是纹理层的 2048×2048：
+// upload_detail 只把 width×height 写在层左上角，必须按区域尺寸换算纹素坐标。
+fn sample_detail(uv: vec2<f32>, layer: i32, size: vec2<f32>) -> f32 {
+  let dims = vec2<i32>(max(size, vec2<f32>(1.0)));
   if (params.linear > 0.5) {
-    let p = vec2<f32>(size) * uv - vec2<f32>(0.5);
+    let p = size * uv - vec2<f32>(0.5);
     let base = vec2<i32>(floor(p));
     let frac = p - floor(p);
-    let lo = clamp(base, vec2<i32>(0), size - vec2<i32>(1));
-    let hi = clamp(base + vec2<i32>(1), vec2<i32>(0), size - vec2<i32>(1));
+    let lo = clamp(base, vec2<i32>(0), dims - vec2<i32>(1));
+    let hi = clamp(base + vec2<i32>(1), vec2<i32>(0), dims - vec2<i32>(1));
     let v00 = load_detail_value(vec2<i32>(lo.x, lo.y), layer);
     let v10 = load_detail_value(vec2<i32>(hi.x, lo.y), layer);
     let v01 = load_detail_value(vec2<i32>(lo.x, hi.y), layer);
     let v11 = load_detail_value(vec2<i32>(hi.x, hi.y), layer);
     return mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
   }
-  let coord = clamp(vec2<i32>(vec2<f32>(size) * uv), vec2<i32>(0), size - vec2<i32>(1));
+  let coord = clamp(vec2<i32>(size * uv), vec2<i32>(0), dims - vec2<i32>(1));
   return load_detail_value(coord, layer);
 }
 
@@ -160,7 +164,7 @@ fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
       if (source_px.x >= detail_min.x && source_px.x < detail_max.x &&
           source_px.y >= detail_min.y && source_px.y < detail_max.y) {
         let detail_uv = (source_px - detail_min) / rect.zw;
-        value = sample_detail(detail_uv, i32(layer));
+        value = sample_detail(detail_uv, i32(layer), rect.zw);
         used_detail = true;
         break;
       }

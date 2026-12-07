@@ -153,4 +153,13 @@ namespace voilut::app
         uint32_t detail_last_frame = 0;
     };
 
+    /// @brief 是否已经加载出一张可用图像。
+    /// @note 无参数启动时 `image` 指向一个宽高为 0 的占位对象，
+    ///       因此不能只用 `image != nullptr` 判断。
+    [[nodiscard]] inline bool has_image(const AppState &state) noexcept
+    {
+        return state.image != nullptr && state.image->meta.width != 0 &&
+               state.image->meta.height != 0;
+    }
+
 } // namespace voilut::app

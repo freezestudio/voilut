@@ -253,6 +253,18 @@ int main()
     meta8.bits_per_sample = 12;
     check(!fits_uint8_storage(meta8, unsigned8), "12 位 → 仍用 R16Uint");
 
+    // ---------------- 10) 直方图端点（值 == low/high） ----------------
+    std::printf("10) 直方图端点\n");
+    const std::vector<uint16_t> edges = {10, 20};
+    const Histogram edge_hist = compute_histogram(edges, 10.0, 20.0);
+    check(edge_hist.bins.front() == 1, "值 == low 落入第 0 桶");
+    check(edge_hist.bins.back() == 1, "值 == high 落入末桶");
+    check(edge_hist.peak == 1, "端点直方图 peak 正确");
+    const std::vector<float> float_edges = {10.0f, 20.0f};
+    const Histogram float_edge_hist = compute_histogram_float(float_edges, 10.0, 20.0);
+    check(float_edge_hist.bins.front() == 1 && float_edge_hist.bins.back() == 1,
+          "浮点直方图两端闭合");
+
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

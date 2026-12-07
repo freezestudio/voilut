@@ -79,7 +79,7 @@ namespace voilut::app
             return;
         }
 
-        const bool has_image = state->image != nullptr;
+        const bool loaded = has_image(*state);
 
         if (ImGui::BeginMenu("文件"))
         {
@@ -115,7 +115,7 @@ namespace voilut::app
 
         if (ImGui::BeginMenu("图像"))
         {
-            ImGui::BeginDisabled(!has_image);
+            ImGui::BeginDisabled(!loaded);
             if (menu_item("重置图像", "Ctrl+R"))
             {
                 reset_image(state);
@@ -437,7 +437,7 @@ namespace voilut::app
             ImGui::TextDisabled("%zu / %zu", state->playlist_index + 1, state->playlist.size());
         }
 
-        if (state->image == nullptr)
+        if (!has_image(*state))
         {
             ImGui::Separator();
             ImGui::TextWrapped("未加载图像。把 .tif / .tiff / .dcm 拖动到窗口，或单击上面的"
@@ -836,7 +836,7 @@ namespace voilut::app
                                       ImGui::GetFrameHeight() + ui_px(state, 12.0f)),
                                IM_COL32(255, 220, 120, 255), text);
         }
-        if (state->image == nullptr)
+        if (!has_image(*state))
         {
             return;
         }

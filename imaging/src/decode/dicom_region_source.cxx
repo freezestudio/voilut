@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath> // std::abs
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -226,7 +227,8 @@ namespace voilut
                 }
                 info.window_presets.push_back(WindowSetting{
                     .level = (centers[i] - intercept) / slope + offset,
-                    .width = std::max(widths[i] / slope, 1.0),
+                    // 窗宽恒为正：负 RescaleSlope 时只反转灰度方向，不改变宽度。
+                    .width = std::max(widths[i] / std::abs(slope), 1.0),
                 });
             }
             if (!info.window_presets.empty())
@@ -398,15 +400,14 @@ namespace voilut
             preview.scale = info_.scale;
             preview.modality_unit = info_.modality_unit;
 
-            // 小图直接全量解码；大图走按块区域读取 + 流式降采样。
-            if (std::max(width, height) <= max_dimension)
+            // 小图且总字节在内存预算内直接全量解码；大图或大堆栈走按块区域读取 +
+            // 流式降采样。这里必须同时判断总字节：512×512×3000 帧的堆栈单帧很小，
+            // 但总量远超 kMaxDecodeBytes，只有流式路径才能打开。
+            const uint64_t total_bytes =
+                static_cast<uint64_t>(width) * height * info_.frame_count *
+                (info_.bits_allocated / 8);
+            if (std::max(width, height) <= max_dimension && total_bytes <= kMaxDecodeBytes)
             {
-                const uint64_t total_bytes = static_cast<uint64_t>(width) * height *
-                                             info_.frame_count * (info_.bits_allocated / 8);
-                if (total_bytes > kMaxDecodeBytes)
-                {
-                    return std::unexpected(std::string("DICOM 过大：无法一次性解码预览"));
-                }
                 auto full = decode_dicom(path_);
                 if (!full)
                 {

@@ -218,9 +218,10 @@ namespace voilut
         hist.low = low;
         hist.high = high;
 
-        // 像素值 → 桶序号：先归一化再乘桶数，两端闭合（值 == high 落入末桶）。
+        // 像素值 → 桶序号：把 [low, high] 映射到 0..bins-1，两端闭合
+        // （值 == low 落入第 0 桶，值 == high 落入末桶）。
         const double span = high - low;
-        const double scale = static_cast<double>(kHistogramBins) / span;
+        const double scale = static_cast<double>(kHistogramBins - 1) / span;
         for (const uint16_t value : pixels)
         {
             if (exclusion.contains(value))
@@ -522,7 +523,7 @@ namespace voilut
         hist.low = low;
         hist.high = high;
         const double span = high - low;
-        const double scale = static_cast<double>(kHistogramBins) / span;
+        const double scale = static_cast<double>(kHistogramBins - 1) / span;
         for (const float value : pixels)
         {
             if (!std::isfinite(value))

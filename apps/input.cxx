@@ -17,6 +17,21 @@
 
 namespace voilut::app
 {
+    namespace
+    {
+        /// @brief ImGui 是否正在接收键盘（输入框 / 弹窗 / 快捷键上下文）。
+        [[nodiscard]] bool imgui_wants_keyboard() noexcept
+        {
+            return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureKeyboard;
+        }
+
+        /// @brief ImGui 是否正在使用鼠标（面板 / 滚动区域）。
+        [[nodiscard]] bool imgui_wants_mouse() noexcept
+        {
+            return ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
+        }
+    } // namespace
+
     void FramebufferSizeCallback(GLFWwindow *window, int width, int height)
     {
         auto *state = static_cast<AppState *>(glfwGetWindowUserPointer(window));
@@ -44,7 +59,7 @@ namespace voilut::app
     void ScrollCallback(GLFWwindow *window, double /*xoffset*/, double yoffset)
     {
         auto *state = static_cast<AppState *>(glfwGetWindowUserPointer(window));
-        if (state == nullptr || state->image == nullptr)
+        if (state == nullptr || !has_image(*state) || imgui_wants_mouse())
         {
             return;
         }
@@ -78,7 +93,7 @@ namespace voilut::app
     void CursorPosCallback(GLFWwindow *window, double x, double y)
     {
         auto *state = static_cast<AppState *>(glfwGetWindowUserPointer(window));
-        if (state == nullptr || state->image == nullptr)
+        if (state == nullptr || !has_image(*state))
         {
             return;
         }
@@ -114,13 +129,12 @@ namespace voilut::app
     void MouseButtonCallback(GLFWwindow *window, int button, int action, int mods)
     {
         auto *state = static_cast<AppState *>(glfwGetWindowUserPointer(window));
-        if (state == nullptr || state->image == nullptr)
+        if (state == nullptr || !has_image(*state))
         {
             return;
         }
-        // UI 正在使用鼠标时不拦截事件（单击面板不会改变窗）。
-        ImGuiIO &io = ImGui::GetIO();
-        if (io.WantCaptureMouse && action == GLFW_PRESS)
+        // UI 正在使用鼠标时不拦截事件（单击/滚动面板不会改变窗）。
+        if (imgui_wants_mouse() && action == GLFW_PRESS)
         {
             return;
         }
@@ -192,6 +206,12 @@ namespace voilut::app
         }
         auto *state = static_cast<AppState *>(glfwGetWindowUserPointer(window));
         if (state == nullptr)
+        {
+            return;
+        }
+        // 正在输入框或弹窗里操作时，把按键交给 ImGui（否则输入 0/1..6、
+        // 方向键、Esc 会同时触发调窗/预设/退出）。
+        if (imgui_wants_keyboard())
         {
             return;
         }

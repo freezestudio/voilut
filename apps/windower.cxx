@@ -254,10 +254,11 @@ int main(int argc, char **argv)
                     --warmup_frames;
                     glfwPollEvents();
                 }
-                else if (state.detail_dirty)
+                else if (state.detail_dirty || state.loading || state.detail_inflight)
                 {
-                    // 细节请求有 120 ms 防抖：需要一个超时唤醒，否则按需渲染会
-                    // 一直阻塞在 WaitEvents，防抖到期后没有事件就不再触发。
+                    // 细节请求有 120 ms 防抖；后台解码/读区域完成时会 post 事件，
+                    // 但事件可能早于 future 就绪被消费。用超时兜底，避免按需渲染
+                    // 永久阻塞在 WaitEvents。
                     glfwWaitEventsTimeout(0.15);
                 }
                 else

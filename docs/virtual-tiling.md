@@ -1,6 +1,6 @@
 # 虚拟切片（超大图像 1:1 查看）设计稿
 
-> 状态：设计（Phase 0 实现中）
+> 状态：Phase 0/1 已完成，Phase 2 进行中（多帧预览与缓存覆盖待收尾）
 > 关联代码：`imaging/src/decode/`、`imaging/src/image_renderer.cxx`、`apps/image_io.cxx`
 > 目标平台：Linux / Windows，Dawn（Vulkan / D3D12）
 
@@ -199,14 +199,14 @@ namespace voilut
 
 | 纹理 | 尺寸 | 用途 |
 |---|---|---|
-| `preview_texture_` | ≤ 8192（虚拟路径建议 8192，而非 16384） | 全图缩略，带 mipmap |
-| `detail_texture_` | 2048 / 4096（方形，`R16Uint` 或 `R32Uint`） | 当前视口 1:1 细节 |
+| `preview_texture_` | ≤ 4096（`kVirtualPreviewDimension`） | 全图缩略，带 mipmap |
+| `detail_texture_` | 4 层 2048² 数组（`R32Uint`） | 当前视口 1:1 细节（LRU） |
 
-细节纹理尺寸与显存：4096²×2 = 32 MB（uint16）/ 64 MB（float）。
+细节纹理显存：4 × 2048² × 4 B = 64 MB（uint16 数值或 float 位模式都存 R32Uint）。
 
 ### 7.2 Uniform
 
-`WindowParams` 扩展为 64 字节（或新增 `ViewParams` uniform）：
+`WindowParams` 为 128 字节（与 C++ 侧一致）：
 
 ```wgsl
 struct WindowParams {
@@ -301,7 +301,7 @@ Phase 2 在此基础上加：
 
 ## 9. 统计 / 探针 / ROI
 
-- **自动窗 / 直方图**：Phase 1 使用预览（最多 8192²）统计；
+- **自动窗 / 直方图**：Phase 1 使用预览（最多 4096²）统计；
   对科研大图，这已经是数千万像素的稳定估计。
   可选优化：后台用 `read_region` 分块抽样做全图统计，完成后替换。
 - **探针**：优先用当前细节区域内的像素；
@@ -317,11 +317,11 @@ Phase 2 在此基础上加：
 
 | 项目 | 预算 |
 |---|---|
-| 预览纹理 | 8192²×2 B ≈ 128 MB（+ mip ≈ 170 MB） |
+| 预览纹理 | 4096²×2 B ≈ 32 MB（+ mip ≈ 43 MB） |
 | 预览 CPU 缓冲 | 同量级（解码期间短暂存在） |
-| 细节纹理 | 4096²×2 B = 32 MB（float 64 MB） |
+| 细节纹理 | 4 × 2048²×4 B = 64 MB |
 | 细节 CPU 缓冲 | 同量级（单个/两个槽位） |
-| 单次区域解码 | 4096² 像素；tiled TIFF 通常 50~300 ms（本地 SSD） |
+| 单次区域解码 | 最多 2048² 像素；tiled TIFF 通常 50~300 ms（本地 SSD） |
 | 目标交互 | 缩放/平移停止后 ≤ 300 ms 出现 1:1 细节 |
 
 配置以常量集中在一个头文件，便于按显存调整。
@@ -334,7 +334,7 @@ Phase 2 在此基础上加：
 
 - [x] 设计稿；
 - [x] `region_source.h` + TIFF 实现（stripped/tiled/多页/大端/浮点）；
-- [x] `preview(max_dim)`（**当前仍用全量解码后降采样**，Phase 1 改流式）；
+- [x] `preview(max_dim)`（超大 TIFF/DICOM 已改为流式降采样）；
 - [x] 测试：随机区域读取、边界裁剪、多页、浮点、8 位 MINISWHITE、大端、预览尺寸上限；
 - [x] 修正 libtiff 字节序处理：`TIFFReadScanline/TIFFReadTile` 已返回本机字节序，
       不再手动交换（原实现会双重交换）。
@@ -343,10 +343,10 @@ Phase 2 在此基础上加：
 
 - [x] `DecodedImage` 增加 `preview_width/height`（`meta` 保留原图逻辑尺寸）；
 - [x] `ImageRenderer::upload(..., data_size)` 支持已降采样的预览纹理；
-- [x] 打开流程：超大 TIFF 走 `open_region_source` + **流式预览**（4096 边长），
+- [x] 打开流程：超过设备纹理上限或总字节超预算时走 `open_region_source` + **流式预览**（4096 边长），
       小图仍走全量解码；
 - [x] 探针 / ROI 按原图坐标映射到预览纹理；
-- [x] `ImageRenderer` 第二纹理（detail）+ 64 字节 uniform + WGSL 细节采样；
+- [x] `ImageRenderer` 第二纹理（detail）+ 128 字节 uniform + WGSL 细节采样；
 - [x] `DetailController`（120 ms 防抖、generation、异步、按需唤醒）；
 - [x] 已在 20000×2000 tiled TIFF 上验证：预览 1/5，放大后请求 256×256 细节并上传；
 - [ ] 验收：40000² tiled TIFF 打开 RSS 有界、100% 可读、平移 300ms 内更新（待大样本）。

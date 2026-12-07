@@ -90,10 +90,22 @@ if(BUILD_TESTING)
   target_link_libraries(window_model_test PRIVATE voilut_model)
   target_compile_options(window_model_test PRIVATE ${PROJECT_WARNINGS})
   add_test(NAME window_model_test COMMAND window_model_test)
+
+  # 这两个测试只依赖头文件（detail_cache.h / region_source.h），
+  # 放在 model-only 返回之前，保证无 Dawn/GDCM/libtiff 的 CI 也能编译。
+  add_executable(detail_cache_test tests/detail_cache_test.cxx)
+  target_include_directories(detail_cache_test PRIVATE apps imaging/include)
+  target_compile_options(detail_cache_test PRIVATE ${PROJECT_WARNINGS})
+  add_test(NAME detail_cache_test COMMAND detail_cache_test)
+
+  add_executable(detail_integration_test tests/detail_integration_test.cxx)
+  target_include_directories(detail_integration_test PRIVATE apps imaging/include)
+  target_compile_options(detail_integration_test PRIVATE ${PROJECT_WARNINGS})
+  add_test(NAME detail_integration_test COMMAND detail_integration_test)
 endif()
 
 if(VOILUT_MODEL_ONLY)
-  message(STATUS "VOILUT_MODEL_ONLY：只构建 voilut_model 与 window_model_test")
+  message(STATUS "VOILUT_MODEL_ONLY：只构建 voilut_model 与无依赖测试")
   return()
 endif()
 
@@ -494,15 +506,21 @@ if(BUILD_TESTING)
   target_link_libraries(region_source_test PRIVATE voilut_model ${TIFF_LINK_LIBRARIES})
   add_test(NAME region_source_test COMMAND region_source_test)
 
-  add_executable(detail_cache_test tests/detail_cache_test.cxx)
-  target_include_directories(detail_cache_test PRIVATE apps imaging/include)
-  target_compile_options(detail_cache_test PRIVATE ${PROJECT_WARNINGS})
-  add_test(NAME detail_cache_test COMMAND detail_cache_test)
+  add_executable(dicom_decode_test tests/dicom_decode_test.cxx)
+  target_compile_options(dicom_decode_test PRIVATE ${PROJECT_WARNINGS})
+  target_link_libraries(dicom_decode_test PRIVATE voilut)
+  add_test(NAME dicom_decode_test COMMAND dicom_decode_test
+           "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_fixture.dcm")
 
-  add_executable(detail_integration_test tests/detail_integration_test.cxx)
-  target_include_directories(detail_integration_test PRIVATE apps imaging/include)
-  target_compile_options(detail_integration_test PRIVATE ${PROJECT_WARNINGS})
-  add_test(NAME detail_integration_test COMMAND detail_integration_test)
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME dicom_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_fixture.dcm" 256 256)
+    set_tests_properties(dicom_fixture PROPERTIES FIXTURES_SETUP dicom_fixture)
+    set_tests_properties(dicom_decode_test PROPERTIES FIXTURES_REQUIRED dicom_fixture)
+  endif()
 endif()
 
 # ------------------------------------------------------------

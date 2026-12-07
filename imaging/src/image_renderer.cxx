@@ -356,13 +356,8 @@ namespace voilut
         // 8 位无符号像素收窄到 R8Uint；12 / 16 位继续用 R16Uint（整数纹理只有 8/16 两种）。
         const bool use_u8 = bits_per_sample > 0 && bits_per_sample <= 8;
 
-        image_width_ = image_width;
-        image_height_ = image_height;
-        preview_scale_ = 1;
-        image_bind_group_ = nullptr;
-        params_.source_width = static_cast<float>(image_width);
-        params_.source_height = static_cast<float>(image_height);
-        clear_detail();
+        // 先完成所有校验与新纹理构建，全部成功后再提交成员，失败时保留当前图像。
+        uint32_t new_preview_scale = 1;
 
         // 设备上限由 Context 请求（Dawn 默认只给 8192，科研图像很容易超）。
         // data_size 有值时表示调用方已给出预览纹理尺寸（虚拟切片路径）；
@@ -388,7 +383,7 @@ namespace voilut
             {
                 return std::unexpected(std::string("预览像素数据长度不足"));
             }
-            preview_scale_ = std::max(
+            new_preview_scale = std::max(
                 1u, static_cast<uint32_t>(std::lround(
                         static_cast<double>(image_width) / tex_width)));
             if (use_u8)
@@ -435,7 +430,7 @@ namespace voilut
                     }
                     tex_width = reduced_width;
                     tex_height = reduced_height;
-                    preview_scale_ = factor;
+                    new_preview_scale = factor;
                 }
                 else if (use_u8)
                 {
@@ -459,15 +454,21 @@ namespace voilut
             .sampleCount = 1,
         };
 
+        wgpu::Texture new_texture;
         try
         {
-            image_texture_ = context_.device.CreateTexture(&texDesc);
+            new_texture = context_.device.CreateTexture(&texDesc);
+            if (new_texture == nullptr)
+            {
+                return std::unexpected(
+                    std::string("创建图像纹理失败（显存不足或设备丢失）"));
+            }
 
             // 第 0 层直接写（可能是降采样后的）原图；其后每层由上一层 2×2 盒式滤波得到。
             if (use_u8)
             {
                 {
-                    const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
+                    const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
                     const wgpu::TexelCopyBufferLayout layout{
                         .offset = 0,
                         .bytesPerRow = tex_width,
@@ -493,7 +494,7 @@ namespace voilut
                                                                   level_height);
 
                     const wgpu::TexelCopyTextureInfo destination{
-                        .texture = image_texture_,
+                        .texture = new_texture,
                         .mipLevel = level,
                     };
                     const wgpu::TexelCopyBufferLayout layout{
@@ -515,7 +516,7 @@ namespace voilut
             else
             {
                 {
-                    const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
+                    const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
                     const wgpu::TexelCopyBufferLayout layout{
                         .offset = 0,
                         .bytesPerRow = tex_width * 2,
@@ -541,7 +542,7 @@ namespace voilut
                                                                 level_height);
 
                     const wgpu::TexelCopyTextureInfo destination{
-                        .texture = image_texture_,
+                        .texture = new_texture,
                         .mipLevel = level,
                     };
                     const wgpu::TexelCopyBufferLayout layout{
@@ -564,22 +565,34 @@ namespace voilut
         }
         catch (const std::bad_alloc &)
         {
-            image_texture_ = nullptr;
             return std::unexpected(std::string("内存不足：生成 mipmap 时分配失败"));
         }
 
         const wgpu::BindGroupEntry entry{
             .binding = 0,
-            .textureView = image_texture_.CreateView(),
+            .textureView = new_texture.CreateView(),
         };
         const wgpu::BindGroupDescriptor bgDesc{
             .layout = image_pipeline_.GetBindGroupLayout(1),
             .entryCount = 1,
             .entries = &entry,
         };
-        image_bind_group_ = context_.device.CreateBindGroup(&bgDesc);
+        wgpu::BindGroup new_bind_group = context_.device.CreateBindGroup(&bgDesc);
+        if (new_bind_group == nullptr)
+        {
+            return std::unexpected(std::string("创建纹理绑定组失败（显存不足或设备丢失）"));
+        }
 
+        // 全部资源就绪后再提交，失败时保留旧图像。
+        image_texture_ = std::move(new_texture);
+        image_bind_group_ = std::move(new_bind_group);
+        image_width_ = image_width;
+        image_height_ = image_height;
+        preview_scale_ = new_preview_scale;
+        params_.source_width = static_cast<float>(image_width);
+        params_.source_height = static_cast<float>(image_height);
         params_.value_type = 0.0f;
+        clear_detail();
         update_quad();
         return {};
     }
@@ -593,13 +606,8 @@ namespace voilut
             return std::unexpected(std::string("图像尺寸为 0"));
         }
 
-        image_width_ = image_width;
-        image_height_ = image_height;
-        preview_scale_ = 1;
-        image_bind_group_ = nullptr;
-        params_.source_width = static_cast<float>(image_width);
-        params_.source_height = static_cast<float>(image_height);
-        clear_detail();
+        // 先完成所有校验与新纹理构建，全部成功后再提交成员，失败时保留当前图像。
+        uint32_t new_preview_scale = 1;
 
         std::span<const float> upload_pixels = pixels;
         std::vector<float> reduced;
@@ -621,7 +629,7 @@ namespace voilut
             {
                 return std::unexpected(std::string("浮点预览像素数据长度不足"));
             }
-            preview_scale_ = std::max(
+            new_preview_scale = std::max(
                 1u, static_cast<uint32_t>(std::lround(
                         static_cast<double>(image_width) / tex_width)));
         }
@@ -648,7 +656,7 @@ namespace voilut
                     upload_pixels = reduced;
                     tex_width = reduced_width;
                     tex_height = reduced_height;
-                    preview_scale_ = factor;
+                    new_preview_scale = factor;
                 }
             }
             catch (const std::bad_alloc &)
@@ -667,12 +675,18 @@ namespace voilut
             .sampleCount = 1,
         };
 
+        wgpu::Texture new_texture;
         try
         {
-            image_texture_ = context_.device.CreateTexture(&texDesc);
+            new_texture = context_.device.CreateTexture(&texDesc);
+            if (new_texture == nullptr)
+            {
+                return std::unexpected(
+                    std::string("创建浮点图像纹理失败（显存不足或设备丢失）"));
+            }
 
             {
-                const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
+                const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
                 const wgpu::TexelCopyBufferLayout layout{
                     .offset = 0,
                     .bytesPerRow = tex_width * static_cast<uint32_t>(sizeof(float)),
@@ -698,7 +712,7 @@ namespace voilut
                                                                level_height);
 
                 const wgpu::TexelCopyTextureInfo destination{
-                    .texture = image_texture_,
+                    .texture = new_texture,
                     .mipLevel = level,
                 };
                 const wgpu::TexelCopyBufferLayout layout{
@@ -720,22 +734,34 @@ namespace voilut
         }
         catch (const std::bad_alloc &)
         {
-            image_texture_ = nullptr;
             return std::unexpected(std::string("内存不足：生成浮点 mipmap 时分配失败"));
         }
 
         const wgpu::BindGroupEntry entry{
             .binding = 0,
-            .textureView = image_texture_.CreateView(),
+            .textureView = new_texture.CreateView(),
         };
         const wgpu::BindGroupDescriptor bgDesc{
             .layout = image_pipeline_.GetBindGroupLayout(1),
             .entryCount = 1,
             .entries = &entry,
         };
-        image_bind_group_ = context_.device.CreateBindGroup(&bgDesc);
+        wgpu::BindGroup new_bind_group = context_.device.CreateBindGroup(&bgDesc);
+        if (new_bind_group == nullptr)
+        {
+            return std::unexpected(std::string("创建纹理绑定组失败（显存不足或设备丢失）"));
+        }
 
+        // 全部资源就绪后再提交，失败时保留旧图像。
+        image_texture_ = std::move(new_texture);
+        image_bind_group_ = std::move(new_bind_group);
+        image_width_ = image_width;
+        image_height_ = image_height;
+        preview_scale_ = new_preview_scale;
+        params_.source_width = static_cast<float>(image_width);
+        params_.source_height = static_cast<float>(image_height);
         params_.value_type = 1.0f;
+        clear_detail();
         update_quad();
         return {};
     }
@@ -759,7 +785,15 @@ namespace voilut
         {
             return std::unexpected(std::string("细节像素数据长度不足"));
         }
-        std::vector<uint32_t> packed(static_cast<size_t>(width) * height);
+        std::vector<uint32_t> packed;
+        try
+        {
+            packed.resize(static_cast<size_t>(width) * height);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return std::unexpected(std::string("内存不足：无法分配细节纹理缓冲"));
+        }
         for (size_t i = 0; i < packed.size(); ++i)
         {
             packed[i] = pixels[i];

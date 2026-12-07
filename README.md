@@ -94,7 +94,7 @@ bash scripts/install_deps.sh        # = install_dawn.sh + install_gdcm.sh + inst
 ```bash
 cmake -B build -G Ninja
 cmake --build build
-ctest --test-dir build              # 纯计算单测 + TIFF 解码回归（无需 GPU）
+ctest --test-dir build              # 纯计算 + TIFF/DICOM 解码与区域读取回归（无需 GPU）
 ./build/windower --version         # 版本
 ./build/windower 图像.tif          # 或 .dcm
 ./build/windower ./samples/一组图像/  # 目录会展开成图像列表
@@ -113,6 +113,8 @@ Windows（MSVC + vcpkg）：
 ```powershell
 vcpkg install tiff gdcm --triplet x64-windows
 powershell -ExecutionPolicy Bypass -File scripts\install_dawn.ps1
+New-Item -ItemType Directory -Force third_party | Out-Null
+git clone --depth 1 --branch v1.92.4 https://github.com/ocornut/imgui third_party/imgui
 cmd /c "call `"<VS>\VC\Auxiliary\Build\vcvars64.bat`" >nul && set `"VCPKG_ROOT=C:\vcpkg`" && cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build"
 ```
 

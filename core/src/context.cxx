@@ -142,6 +142,12 @@ namespace voilut
         wgpu::Limits required{};
         required.maxTextureDimension2D =
             std::min(adapter_limits.maxTextureDimension2D, kPreferredTextureDimension);
+        // 大图上传需要与纹理等大的 staging buffer（Dawn 首次写入会初始化整层）。
+        // 默认 256 MiB 只能覆盖约 11585² 的 16 位图像，这里请求 adapter 允许的上限。
+        if (adapter_limits.maxBufferSize > 0)
+        {
+            required.maxBufferSize = adapter_limits.maxBufferSize;
+        }
         max_texture_dimension = required.maxTextureDimension2D;
 
         wgpu::DeviceDescriptor desc{};
