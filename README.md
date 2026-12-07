@@ -222,72 +222,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 `
 
 ---
 
-## 四、结构
-
-```
-core/      通用基础设施（静态库 voilut_core）
-           context       WebGPU 环境（协程式 Instance/Adapter/Device 初始化）
-           coroutine     task<T> / async_value<T> / sync_wait
-           shader_loader 着色器读取（开发）或内嵌字节（发行）
-           window        默认窗口尺寸
-
-imaging/   窗宽窗位核心（静态库 voilut；纯计算部分为 voilut_model）
-           image_model    统计、直方图、自动窗、ROI 窗、预设窗、拖动调窗
-                          （独立静态库 voilut_model，不链接 Dawn，可无 GPU 测试）
-           image_renderer Dawn 渲染管线（uniform 即 WindowParams）
-           decode/        TIFF（libtiff）/ DICOM（GDCM）/ 后缀分派
-                          region_source 区域读取（虚拟切片 Phase 0）
-           viewport       缩放平移；orientation 旋转翻转
-
-apps/      Windower 可执行程序（按职责拆分）
-           windower.cxx   入口 / 窗口与 WebGPU 初始化 / 主循环
-           app_state.h    共享应用状态
-           app_ops.cxx    窗值、视口、ROI、帧切换
-           image_io.cxx   播放列表、后台解码、目录选择
-           input.cxx      GLFW 输入回调
-           ui.cxx         菜单 / 调窗面板 / 直方图 / 叠层
-shaders/   image.wgsl  —— 窗宽窗位映射的实现
-tests/     window_model_test.cxx —— 调窗与 VOI 公式单测（CTest）
-           decode_test.cxx       —— TIFF 解码回归（fixtures 由测试现场生成）
-           region_source_test.cxx —— TIFF 区域读取回归（虚拟切片）
-           detail_cache_test.cxx  —— 细节 LRU 缓存策略
-           detail_integration_test.cxx —— 缓存命中不重复读取的集成测试
-```
-
-数据流：
-
-```
-文件 → decode/ → DecodedImage{pixels, meta, default_window}
-                        │
-                        ├─ compute_stats  → p1/p99 → auto_window
-                        ├─ compute_histogram → 直方图界面
-                        └─ upload(r16uint) → GPU 纹理
-                                              │
-                          WindowParams{L,W,invert,linear} uniform
-                                              │
-                              image.wgsl：值 → 窗映射 → 灰度
-```
-
-映射公式（着色器与 CPU 侧 `display_ratio` 双模式完全一致）：
-
-```
-简化（默认）：
-  lower = level - width / 2
-  gray  = clamp((value - lower) / width, 0, 1)
-
-DICOM 精确（菜单「图像 → DICOM 精确 VOI」）：
-  center = level - 0.5
-  lower  = center - (width - 1) / 2
-  upper  = center + (width - 1) / 2
-  gray   = clamp((value - center) / (width - 1) + 0.5, 0, 1)
-  // width == 1 时退化为阈值：value > level - 0.5 → 1
-
-反色（两种模式一致）：gray = 1 - gray
-```
-
----
-
-## 五、文档
+## 四、文档
 
 ```bash
 doxygen Doxyfile        # 或 cmake --build build --target docs
@@ -298,20 +233,21 @@ xdg-open build/doxygen/html/index.html
 
 - `docs/virtual-tiling.md`：虚拟切片（超大图像）设计与分阶段实现；
 - `docs/windows-regression.md`：Windows 实机回归清单（含单文件/D3D12/缓存/细节纹理）；
+- `CHANGELOG.md`：版本变更记录；
 - `scripts/make_test_dicom.py`：生成合成 DICOM 测试文件（无第三方依赖）。
 
 头文件注释采用 Doxygen 风格（中文），是查阅接口的主要入口。
 
 ---
 
-## 六、许可
+## 五、许可
 
 本项目代码以 MIT 许可发布（见 `LICENSE`）。第三方依赖遵循各自的许可证：
 Dawn（BSD-3-Clause）、GDCM（BSD-3-Clause）、libtiff（libtiff）、Dear ImGui（MIT）。
 
 ---
 
-## 七、隐私与数据
+## 六、隐私与数据
 
 - 仓库不包含任何患者图像或 DICOM 数据。
 - `.gitignore` 默认忽略 `.dcm` / `.dicom` / `.ima` / `.nii` / `.tif` / `.tiff`
