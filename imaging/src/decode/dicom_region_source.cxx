@@ -197,7 +197,8 @@ namespace voilut
             info.width = *columns;
             info.height = *rows;
             info.frame_count = frames;
-            info.bits_per_sample = *bits_allocated;
+            info.bits_per_sample = bits_stored; // 有效位深（与全量解码一致）。
+            info.bits_allocated = *bits_allocated; // 存储字节宽（BitsStored 可能更小）。
             info.name = file_name_of(path);
             info.initial_invert = photometric == "MONOCHROME1";
             info.scale = ValueScale{
@@ -267,7 +268,6 @@ namespace voilut
                 }
                 info.padding = ValueExclusion{.enabled = true, .low = low, .high = high};
             }
-            (void)bits_stored;
             return info;
         }
 
@@ -323,7 +323,7 @@ namespace voilut
             region.SetDomain(x0, x1 - 1, y0, y1 - 1, frame, frame);
             reader.SetRegion(region);
 
-            const size_t bytes_per_pixel = info_.bits_per_sample / 8;
+            const size_t bytes_per_pixel = info_.bits_allocated / 8;
             const size_t expected = static_cast<size_t>(rw) * rh * bytes_per_pixel;
             const size_t length = reader.ComputeBufferLength();
             if (length < expected)
@@ -353,7 +353,7 @@ namespace voilut
             }
 
             const bool is_signed = info_.scale.storage_offset != 0.0;
-            if (info_.bits_per_sample == 8)
+            if (info_.bits_allocated == 8)
             {
                 for (size_t i = 0; i < count; ++i)
                 {
@@ -402,7 +402,7 @@ namespace voilut
             if (std::max(width, height) <= max_dimension)
             {
                 const uint64_t total_bytes = static_cast<uint64_t>(width) * height *
-                                             info_.frame_count * (info_.bits_per_sample / 8);
+                                             info_.frame_count * (info_.bits_allocated / 8);
                 if (total_bytes > kMaxDecodeBytes)
                 {
                     return std::unexpected(std::string("DICOM 过大：无法一次性解码预览"));
@@ -460,14 +460,14 @@ namespace voilut
                 return std::unexpected(std::string("无法读取 DICOM 信息（预览）"));
             }
 
-            const uint32_t bytes_per_pixel = info_.bits_per_sample / 8;
+            const uint32_t bytes_per_pixel = info_.bits_allocated / 8;
             const bool is_signed = info_.scale.storage_offset != 0.0;
             const uint32_t chunk_width = std::min(width, 4096u);
             const uint32_t chunk_height = std::min(height, 512u);
             std::vector<char> buffer;
 
             auto sample_value = [&](const char *data, size_t index) -> uint16_t {
-                if (info_.bits_per_sample == 8)
+                if (info_.bits_allocated == 8)
                 {
                     const auto raw = static_cast<unsigned char>(data[index]);
                     return is_signed

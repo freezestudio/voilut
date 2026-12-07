@@ -34,6 +34,7 @@ namespace
             info_.frame_count = 2;
             info_.sample_type = voilut::SampleType::UInt16;
             info_.bits_per_sample = 16;
+            info_.bits_allocated = 16;
             info_.name = "counting";
         }
 

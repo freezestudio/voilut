@@ -1,5 +1,5 @@
 /// @file image_model.cxx
-/// @brief 16 位图像统计与窗宽窗位实现。
+/// @brief 8 / 16 位整数图像统计与窗宽窗位实现。
 
 #include "image_model.h"
 
@@ -76,11 +76,33 @@ namespace voilut
         };
     }
 
+    double max_stored_value(uint32_t bits_per_sample) noexcept
+    {
+        const uint32_t bits =
+            bits_per_sample == 0 || bits_per_sample > 16 ? 16 : bits_per_sample;
+        return static_cast<double>((1u << bits) - 1u);
+    }
+
+    double min_auto_width(uint32_t bits_per_sample) noexcept
+    {
+        // 16 位沿用 100 的经验下限，其余位深按满量程比例缩放：
+        // 8 位 → 1（不再把 0..255 的图像强行扩成 100 宽的窗），12 位 → 约 6。
+        constexpr double kLimit16 = 100.0;
+        return std::max(1.0, kLimit16 * max_stored_value(bits_per_sample) / 65535.0);
+    }
+
+    bool fits_uint8_storage(const ImageMeta &meta, const ValueScale &scale) noexcept
+    {
+        return !meta.is_float && scale.storage_offset == 0.0 && meta.bits_per_sample > 0 &&
+               meta.bits_per_sample <= 8 && meta.max_value <= 255.0;
+    }
+
     WindowSetting auto_window(const ImageMeta &meta) noexcept
     {
-        // 整数图像的 100 是经验下限；浮点图像按值域比例，否则 0..1 的数据会被扩成 100。
+        // 整数图像的最小窗宽随位深缩放；浮点图像按值域比例，否则 0..1 的数据会被扩成固定值。
         const double min_width =
-            meta.is_float ? std::max(meta.value_range * 1e-4, 1e-12) : 100.0;
+            meta.is_float ? std::max(meta.value_range * 1e-4, 1e-12)
+                          : min_auto_width(meta.bits_per_sample);
         return {
             .level = (meta.p1 + meta.p99) * 0.5,
             .width = std::max(meta.p99 - meta.p1, min_width),
@@ -89,7 +111,8 @@ namespace voilut
 
     std::optional<WindowSetting> window_for_roi(std::span<const uint16_t> pixels, uint32_t width,
                                                 uint32_t height, const Rect &roi,
-                                                ValueExclusion exclusion)
+                                                ValueExclusion exclusion,
+                                                uint32_t bits_per_sample)
     {
         const int64_t x0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(roi.x)));
         const int64_t y0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(roi.y)));
@@ -166,7 +189,8 @@ namespace voilut
 
         return WindowSetting{
             .level = (static_cast<double>(p1) + static_cast<double>(p99)) * 0.5,
-            .width = std::max(static_cast<double>(p99) - static_cast<double>(p1), 100.0),
+            .width = std::max(static_cast<double>(p99) - static_cast<double>(p1),
+                              min_auto_width(bits_per_sample)),
         };
     }
 

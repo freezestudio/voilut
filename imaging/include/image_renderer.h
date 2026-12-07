@@ -1,6 +1,6 @@
 /// @file image_renderer.h
-/// @brief 16 位灰度图像的 Dawn 渲染管线（窗宽窗位 / 反色 / 插值）。
-/// @details 着色器为 `shaders/image.wgsl`：16 位纹理 → 窗宽窗位映射 → 8 位显示。
+/// @brief 8 / 16 位灰度图像的 Dawn 渲染管线（窗宽窗位 / 反色 / 插值）。
+/// @details 着色器为 `shaders/image.wgsl`：整数纹理（R8Uint / R16Uint）→ 窗宽窗位映射 → 8 位显示。
 
 #pragma once
 
@@ -58,7 +58,7 @@ namespace voilut
         int32_t layer = -1;   ///< 纹理数组层号；<0 表示无效。
     };
 
-    /// @brief 使用 Dawn 渲染 16 位灰度图像。
+    /// @brief 使用 Dawn 渲染 8 / 16 位灰度图像。
     class ImageRenderer
     {
     public:
@@ -79,18 +79,22 @@ namespace voilut
         /// @param css_height 视口高。
         void resize(double css_width, double css_height);
 
-        /// @brief 上传 16 位像素（会重建 GPU 纹理与 mipmap 链）。
+        /// @brief 上传整数像素（会重建 GPU 纹理与 mipmap 链）。
         /// @param image_width 原图逻辑宽（视口 / ROI / 探针使用）。
         /// @param image_height 原图逻辑高。
-        /// @param pixels 行优先的 16 位像素。
+        /// @param pixels 行优先的 16 位像素容器（8 位图像的值仍放在 uint16 中）。
         /// @param data_size 可选的预览数据尺寸（虚拟切片路径）；为空时按图像尺寸，
         ///        超过设备上限会先降采样。
+        /// @param bits_per_sample 文件的有效位深：≤ 8 时收窄为 `R8Uint`，其余用 `R16Uint`；
+        ///        带 32768 偏移的有符号像素必须传 16（存储值超出 8 位）。
+        ///        位深只影响纹理格式，窗宽窗位仍按存储值计算。
         /// @return 成功为空；内存不足时返回错误说明。
         /// @note 预览倍数通过 `preview_scale()` 查询。
         [[nodiscard("upload 必须检查返回值")]]
         std::expected<void, std::string> upload(
             uint32_t image_width, uint32_t image_height, std::span<const uint16_t> pixels,
-            std::optional<std::pair<uint32_t, uint32_t>> data_size = std::nullopt);
+            std::optional<std::pair<uint32_t, uint32_t>> data_size = std::nullopt,
+            uint32_t bits_per_sample = 16);
 
         /// @brief 上传 32 位浮点像素（内部用 R32Uint 纹理存位模式，着色器 bitcast）。
         /// @param image_width 原图逻辑宽。

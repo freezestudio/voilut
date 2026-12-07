@@ -116,7 +116,8 @@ namespace voilut
     {
         uint32_t width = 0, height = 0, frame_count = 1;
         SampleType sample_type = SampleType::UInt16;
-        uint32_t bits_per_sample = 0;
+        uint32_t bits_per_sample = 0;   // 有效位深（TIFF BitsPerSample / DICOM BitsStored）
+        uint32_t bits_allocated = 0;    // 存储字节宽（DICOM BitsAllocated）
         bool initial_invert = false;      // MINISWHITE / MONOCHROME1
         ValueScale scale;                 // 存储域 ↔ 模态值
         ValueExclusion padding;           // PixelPaddingValue

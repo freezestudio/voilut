@@ -185,6 +185,7 @@ int main()
         {
             check(image->meta.width == w && image->meta.height == h, "尺寸正确");
             check(image->meta.frame_count == 1, "单页 frame_count = 1");
+            check(image->meta.bits_per_sample == 16, "位深取自 BitsPerSample（16）");
             check(same_pixels(image->pixels, pixels), "像素值一致");
             check(!image->initial_invert, "MINISBLACK 不反色");
             check(image->meta.min_value == 1000.0, "min 正确");
@@ -253,6 +254,7 @@ int main()
         if (auto image = decode(path))
         {
             check(same_pixels(image->pixels, pixels), "8 位像素值一致");
+            check(image->meta.bits_per_sample == 8, "位深取自 BitsPerSample（8）");
             check(image->initial_invert, "MINISWHITE 初始反色");
         }
     }

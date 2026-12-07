@@ -28,9 +28,14 @@ namespace voilut::app
         }
         const bool is_float = state->image != nullptr && state->image->meta.is_float;
         const double min_width = is_float ? state->width_min : 1.0;
-        const double max_width = is_float ? std::max(state->width_max, min_width * 10.0) : 65535.0;
-        // 窗位限制在「数据范围 + 5% 余量」内；整数窗宽允许 1..65535，
+        // 整数窗宽上限按文件位深（TIFF BitsPerSample / DICOM BitsStored）取 2^bits-1；
         // 浮点窗宽按值域比例（否则 0..1 的数据会被扩成几千）。
+        const double max_width =
+            is_float ? std::max(state->width_max, min_width * 10.0)
+                     : (state->image != nullptr
+                            ? voilut::max_stored_value(state->image->meta.bits_per_sample)
+                            : 65535.0);
+        // 窗位限制在「数据范围 + 5% 余量」内。
         state->window_setting.level =
             std::clamp(state->window_setting.level, state->level_min, state->level_max);
         state->window_setting.width =
@@ -68,8 +73,11 @@ namespace voilut::app
             return renderer.upload_float(image.meta.width, image.meta.height,
                                          image.frame_floats(frame), data_size);
         }
+        // 位深来自文件属性：8 位无符号像素用 R8Uint 纹理，其余用 R16Uint。
+        const uint32_t bits =
+            voilut::fits_uint8_storage(image.meta, image.scale) ? 8u : 16u;
         return renderer.upload(image.meta.width, image.meta.height, image.frame_pixels(frame),
-                               data_size);
+                               data_size, bits);
     }
 
     /// @brief 统计指定帧（整数 / 浮点分派；整数会排除填充值）。
@@ -101,7 +109,10 @@ namespace voilut::app
         else
         {
             state->width_min = 1.0;
-            state->width_max = std::max(meta.value_range, 2.0);
+            // 滑块上限不超过该位深可表示的跨度（8 位文件不会出现 65535 的窗宽）。
+            state->width_max =
+                std::min(std::max(meta.value_range, 2.0),
+                         voilut::max_stored_value(meta.bits_per_sample));
         }
     }
 
@@ -295,7 +306,7 @@ namespace voilut::app
                                                texture_width, texture_height, roi_scaled)
                 : voilut::window_for_roi(state->image->frame_pixels(state->frame_index),
                                          texture_width, texture_height, roi_scaled,
-                                         state->image->padding);
+                                         state->image->padding, meta.bits_per_sample);
         if (!setting)
         {
             return false; // 选区太小，保持当前窗

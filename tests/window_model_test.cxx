@@ -220,6 +220,39 @@ int main()
     check(near(negative_scale.to_modality(10.0), -20.0), "负 slope：模态值取反");
     check(near(negative_scale.width_to_modality(5.0), 10.0), "负 slope：窗宽用绝对值");
 
+    // ---------------- 9) 位深（TIFF / DICOM 文件属性） ----------------
+    std::printf("9) 位深\n");
+    check(near(max_stored_value(8), 255.0) && near(max_stored_value(12), 4095.0) &&
+              near(max_stored_value(16), 65535.0),
+          "窗宽上限按位深：8 / 12 / 16 位");
+    check(near(max_stored_value(0), 65535.0), "缺失位深按 16 位兜底");
+    check(near(min_auto_width(8), 1.0), "8 位最小自动窗宽为 1");
+    check(min_auto_width(16) > min_auto_width(8), "最小窗宽随位深增大");
+
+    ImageMeta meta8;
+    meta8.width = 64;
+    meta8.height = 64;
+    meta8.bits_per_sample = 8;
+    meta8.min_value = 50;
+    meta8.max_value = 50;
+    meta8.p1 = 50;
+    meta8.p99 = 50;
+    meta8.value_range = 0.0;
+    const WindowSetting auto8 = auto_window(meta8);
+    check(near(auto8.width, 1.0), "8 位均匀图像自动窗宽不是 16 位的 100");
+
+    const std::vector<uint16_t> pixels8(static_cast<size_t>(64) * 64, 50);
+    const auto roi8 = window_for_roi(pixels8, 64, 64, Rect{0.0, 0.0, 64.0, 64.0}, {}, 8);
+    check(roi8.has_value() && near(roi8->width, 1.0), "8 位 ROI 窗最小宽为 1");
+
+    const ValueScale unsigned8;
+    meta8.max_value = 200.0;
+    check(fits_uint8_storage(meta8, unsigned8), "8 位无符号 → 可用 R8Uint");
+    const ValueScale signed8{.storage_offset = 32768.0};
+    check(!fits_uint8_storage(meta8, signed8), "有符号偏移 → 仍用 R16Uint");
+    meta8.bits_per_sample = 12;
+    check(!fits_uint8_storage(meta8, unsigned8), "12 位 → 仍用 R16Uint");
+
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

@@ -1,5 +1,5 @@
 /// @file image_model.h
-/// @brief 16 位灰度图像的数据模型与统计（窗宽窗位）。
+/// @brief 8 / 16 位灰度图像的数据模型与统计（窗宽窗位）。
 /// @details 统计走 65536 桶直方图（一次遍历同时得到 min/max 与 p1/p99）。
 
 #pragma once
@@ -106,6 +106,23 @@ namespace voilut
             return modality_width / safe_slope;
         }
     };
+
+    /// @brief 整数图像存储域的可表示跨度上限（按位深取 `2^bits - 1`）。
+    /// @param bits_per_sample 有效位深（TIFF BitsPerSample / DICOM BitsStored）。
+    /// @return 位深 8 / 12 / 16 分别返回 255 / 4095 / 65535。
+    /// @note 缺省或超出 1..16 的位深按 16 位处理，避免窗口范围被错误压缩。
+    [[nodiscard]] double max_stored_value(uint32_t bits_per_sample) noexcept;
+
+    /// @brief 整数图像自动窗 / ROI 窗的最小窗宽（随位深缩放）。
+    /// @param bits_per_sample 有效位深。
+    /// @return 16 位为 100（沿用原经验下限），12 位约 6，8 位为 1。
+    [[nodiscard]] double min_auto_width(uint32_t bits_per_sample) noexcept;
+
+    /// @brief 像素存储值是否可安全收窄到 8 位（可用 `R8Uint` 纹理）。
+    /// @param meta 图像元数据（位深 / 是否为浮点）。
+    /// @param scale 存储域换算（有符号像素带 32768 偏移，不能用 8 位纹理）。
+    [[nodiscard]] bool fits_uint8_storage(const ImageMeta &meta,
+                                          const ValueScale &scale) noexcept;
 
     /// @brief 解码完成的图像。
     struct DecodedImage
@@ -220,11 +237,13 @@ namespace voilut
     /// @param height 图像高。
     /// @param roi ROI（图像坐标，越界部分裁剪）。
     /// @param exclusion 要排除的值区间。
+    /// @param bits_per_sample 有效位深（决定最小窗宽，见 `min_auto_width`）。
     /// @return ROI 无效（宽或高 < 4）时返回 `std::nullopt`。
     [[nodiscard]] std::optional<WindowSetting> window_for_roi(std::span<const uint16_t> pixels,
                                                               uint32_t width, uint32_t height,
                                                               const Rect &roi,
-                                                              ValueExclusion exclusion = {});
+                                                              ValueExclusion exclusion = {},
+                                                              uint32_t bits_per_sample = 16);
 
     /// @brief 计算 ROI 内的 p1/p99 自动窗（浮点像素）。
     /// @param pixels 浮点像素。

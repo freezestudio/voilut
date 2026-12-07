@@ -87,10 +87,12 @@ namespace voilut::app
             // 从拖动起点的窗按总位移换算：不会累积，松开后再次拖动不会跳变。
             voilut::WindowSetting dragged = state->wl_base;
             const bool is_float = state->image->meta.is_float;
+            // 整数图像窗宽上限按文件位深（不是固定 16 位）。
             state->window_setting = voilut::drag_window(
                 dragged, x - state->wl_start_x, y - state->wl_start_y,
                 is_float ? state->width_min : 1.0,
-                is_float ? state->width_max : 65535.0);
+                is_float ? state->width_max
+                         : voilut::max_stored_value(state->image->meta.bits_per_sample));
             state->roi_windowed = false;
             apply_window(state);
         }

@@ -22,6 +22,8 @@ namespace voilut
 
         /// @brief 图像纹理格式：16 位无符号单通道。
         constexpr wgpu::TextureFormat kImageFormat = wgpu::TextureFormat::R16Uint;
+        /// @brief 8 位无符号图像的纹理格式（位深 ≤ 8 的 TIFF / DICOM）。
+        constexpr wgpu::TextureFormat kImage8Format = wgpu::TextureFormat::R8Uint;
         /// @brief 浮点图像的纹理格式：用 R32Uint 存 float 的位模式，着色器 bitcast。
         constexpr wgpu::TextureFormat kFloatImageFormat = wgpu::TextureFormat::R32Uint;
 
@@ -141,6 +143,84 @@ namespace voilut
                     const uint64_t count = static_cast<uint64_t>(y1 - y0) * (x1 - x0);
                     dst[static_cast<size_t>(oy) * out_width + ox] =
                         static_cast<uint16_t>((sums[ox] + count / 2) / count);
+                }
+            }
+            return dst;
+        }
+
+        /// @brief 把 uint16 容器中的 8 位像素收窄到 uint8（越界值钳制到 255）。
+        void narrow_u8(std::span<const uint16_t> src, std::span<uint8_t> dst)
+        {
+            const size_t count = std::min(src.size(), dst.size());
+            for (size_t i = 0; i < count; ++i)
+            {
+                dst[i] = static_cast<uint8_t>(std::min<uint16_t>(src[i], 255));
+            }
+        }
+
+        /// @brief 8 位版本的整数倍盒式降采样（用于超过纹理上限的大图预览）。
+        std::vector<uint8_t> downsample_u8(std::span<const uint16_t> src, uint32_t src_width,
+                                           uint32_t src_height, uint32_t factor,
+                                           uint32_t &out_width, uint32_t &out_height)
+        {
+            out_width = std::max(1u, src_width / factor);
+            out_height = std::max(1u, src_height / factor);
+            std::vector<uint8_t> dst(static_cast<size_t>(out_width) * out_height);
+            std::vector<uint64_t> sums(out_width);
+            for (uint32_t oy = 0; oy < out_height; ++oy)
+            {
+                std::fill(sums.begin(), sums.end(), 0);
+                const uint32_t y0 = oy * factor;
+                const uint32_t y1 = std::min(y0 + factor, src_height);
+                for (uint32_t y = y0; y < y1; ++y)
+                {
+                    const uint16_t *row = src.data() + static_cast<size_t>(y) * src_width;
+                    for (uint32_t ox = 0; ox < out_width; ++ox)
+                    {
+                        const uint32_t x0 = ox * factor;
+                        const uint32_t x1 = std::min(x0 + factor, src_width);
+                        uint64_t sum = 0;
+                        for (uint32_t x = x0; x < x1; ++x)
+                        {
+                            sum += std::min<uint16_t>(row[x], 255);
+                        }
+                        sums[ox] += sum;
+                    }
+                }
+                for (uint32_t ox = 0; ox < out_width; ++ox)
+                {
+                    const uint32_t x0 = ox * factor;
+                    const uint32_t x1 = std::min(x0 + factor, src_width);
+                    const uint64_t count = static_cast<uint64_t>(y1 - y0) * (x1 - x0);
+                    dst[static_cast<size_t>(oy) * out_width + ox] = static_cast<uint8_t>(
+                        std::min<uint64_t>((sums[ox] + count / 2) / count, 255));
+                }
+            }
+            return dst;
+        }
+
+        /// @brief 8 位版本的 2×2 盒式滤波降采样（mipmap）。
+        std::vector<uint8_t> downsample_2x2_u8(std::span<const uint8_t> src, uint32_t src_width,
+                                               uint32_t src_height, uint32_t &out_width,
+                                               uint32_t &out_height)
+        {
+            out_width = std::max(1u, src_width / 2);
+            out_height = std::max(1u, src_height / 2);
+            std::vector<uint8_t> dst(static_cast<size_t>(out_width) * out_height);
+            for (uint32_t y = 0; y < out_height; ++y)
+            {
+                const uint32_t y0 = std::min(y * 2, src_height - 1);
+                const uint32_t y1 = std::min(y * 2 + 1, src_height - 1);
+                for (uint32_t x = 0; x < out_width; ++x)
+                {
+                    const uint32_t x0 = std::min(x * 2, src_width - 1);
+                    const uint32_t x1 = std::min(x * 2 + 1, src_width - 1);
+                    const uint32_t sum = src[static_cast<size_t>(y0) * src_width + x0] +
+                                         src[static_cast<size_t>(y0) * src_width + x1] +
+                                         src[static_cast<size_t>(y1) * src_width + x0] +
+                                         src[static_cast<size_t>(y1) * src_width + x1];
+                    dst[static_cast<size_t>(y) * out_width + x] =
+                        static_cast<uint8_t>((sum + 2) / 4);
                 }
             }
             return dst;
@@ -267,12 +347,14 @@ namespace voilut
 
     std::expected<void, std::string> ImageRenderer::upload(
         uint32_t image_width, uint32_t image_height, std::span<const uint16_t> pixels,
-        std::optional<std::pair<uint32_t, uint32_t>> data_size)
+        std::optional<std::pair<uint32_t, uint32_t>> data_size, uint32_t bits_per_sample)
     {
         if (image_width == 0 || image_height == 0)
         {
             return std::unexpected(std::string("图像尺寸为 0"));
         }
+        // 8 位无符号像素收窄到 R8Uint；12 / 16 位继续用 R16Uint（整数纹理只有 8/16 两种）。
+        const bool use_u8 = bits_per_sample > 0 && bits_per_sample <= 8;
 
         image_width_ = image_width;
         image_height_ = image_height;
@@ -287,6 +369,7 @@ namespace voilut
         // 否则对超过上限的图像按整数倍盒式滤波降采样。
         std::span<const uint16_t> upload_pixels = pixels;
         std::vector<uint16_t> reduced;
+        std::vector<uint8_t> upload_u8;
         uint32_t tex_width = image_width;
         uint32_t tex_height = image_height;
         if (data_size)
@@ -308,6 +391,18 @@ namespace voilut
             preview_scale_ = std::max(
                 1u, static_cast<uint32_t>(std::lround(
                         static_cast<double>(image_width) / tex_width)));
+            if (use_u8)
+            {
+                try
+                {
+                    upload_u8.resize(static_cast<size_t>(tex_width) * tex_height);
+                }
+                catch (const std::bad_alloc &)
+                {
+                    return std::unexpected(std::string("内存不足：生成 8 位纹理数据时分配失败"));
+                }
+                narrow_u8(upload_pixels, upload_u8);
+            }
         }
         else
         {
@@ -327,12 +422,25 @@ namespace voilut
                             context_.max_texture_dimension);
                     uint32_t reduced_width = 1;
                     uint32_t reduced_height = 1;
-                    reduced = downsample_u16(pixels, image_width, image_height, factor,
-                                             reduced_width, reduced_height);
-                    upload_pixels = reduced;
+                    if (use_u8)
+                    {
+                        upload_u8 = downsample_u8(pixels, image_width, image_height, factor,
+                                                  reduced_width, reduced_height);
+                    }
+                    else
+                    {
+                        reduced = downsample_u16(pixels, image_width, image_height, factor,
+                                                 reduced_width, reduced_height);
+                        upload_pixels = reduced;
+                    }
                     tex_width = reduced_width;
                     tex_height = reduced_height;
                     preview_scale_ = factor;
+                }
+                else if (use_u8)
+                {
+                    upload_u8.resize(static_cast<size_t>(tex_width) * tex_height);
+                    narrow_u8(upload_pixels, upload_u8);
                 }
             }
             catch (const std::bad_alloc &)
@@ -346,7 +454,7 @@ namespace voilut
             .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
             .dimension = wgpu::TextureDimension::e2D,
             .size = {.width = tex_width, .height = tex_height, .depthOrArrayLayers = 1},
-            .format = kImageFormat,
+            .format = use_u8 ? kImage8Format : kImageFormat,
             .mipLevelCount = level_count,
             .sampleCount = 1,
         };
@@ -356,50 +464,102 @@ namespace voilut
             image_texture_ = context_.device.CreateTexture(&texDesc);
 
             // 第 0 层直接写（可能是降采样后的）原图；其后每层由上一层 2×2 盒式滤波得到。
+            if (use_u8)
             {
-                const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
-                const wgpu::TexelCopyBufferLayout layout{
-                    .offset = 0,
-                    .bytesPerRow = tex_width * 2,
-                    .rowsPerImage = tex_height,
-                };
-                const wgpu::Extent3D write_size{
-                    .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
-                context_.device.GetQueue().WriteTexture(&destination, upload_pixels.data(),
-                                                        upload_pixels.size() * sizeof(uint16_t),
-                                                        &layout, &write_size);
+                {
+                    const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
+                    const wgpu::TexelCopyBufferLayout layout{
+                        .offset = 0,
+                        .bytesPerRow = tex_width,
+                        .rowsPerImage = tex_height,
+                    };
+                    const wgpu::Extent3D write_size{
+                        .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
+                    context_.device.GetQueue().WriteTexture(&destination, upload_u8.data(),
+                                                            upload_u8.size(), &layout,
+                                                            &write_size);
+                }
+
+                std::span<const uint8_t> source = upload_u8;
+                uint32_t source_width = tex_width;
+                uint32_t source_height = tex_height;
+                std::vector<uint8_t> level_pixels;
+                for (uint32_t level = 1; level < level_count; ++level)
+                {
+                    uint32_t level_width = 1;
+                    uint32_t level_height = 1;
+                    std::vector<uint8_t> next = downsample_2x2_u8(source, source_width,
+                                                                  source_height, level_width,
+                                                                  level_height);
+
+                    const wgpu::TexelCopyTextureInfo destination{
+                        .texture = image_texture_,
+                        .mipLevel = level,
+                    };
+                    const wgpu::TexelCopyBufferLayout layout{
+                        .offset = 0,
+                        .bytesPerRow = level_width,
+                        .rowsPerImage = level_height,
+                    };
+                    const wgpu::Extent3D write_size{
+                        .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
+                    context_.device.GetQueue().WriteTexture(&destination, next.data(),
+                                                            next.size(), &layout, &write_size);
+
+                    level_pixels = std::move(next);
+                    source = level_pixels;
+                    source_width = level_width;
+                    source_height = level_height;
+                }
             }
-
-            std::span<const uint16_t> source = upload_pixels;
-            uint32_t source_width = tex_width;
-            uint32_t source_height = tex_height;
-            std::vector<uint16_t> level_pixels;
-            for (uint32_t level = 1; level < level_count; ++level)
+            else
             {
-                uint32_t level_width = 1;
-                uint32_t level_height = 1;
-                std::vector<uint16_t> next =
-                    downsample_2x2(source, source_width, source_height, level_width, level_height);
+                {
+                    const wgpu::TexelCopyTextureInfo destination{.texture = image_texture_};
+                    const wgpu::TexelCopyBufferLayout layout{
+                        .offset = 0,
+                        .bytesPerRow = tex_width * 2,
+                        .rowsPerImage = tex_height,
+                    };
+                    const wgpu::Extent3D write_size{
+                        .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
+                    context_.device.GetQueue().WriteTexture(&destination, upload_pixels.data(),
+                                                            upload_pixels.size() * sizeof(uint16_t),
+                                                            &layout, &write_size);
+                }
 
-                const wgpu::TexelCopyTextureInfo destination{
-                    .texture = image_texture_,
-                    .mipLevel = level,
-                };
-                const wgpu::TexelCopyBufferLayout layout{
-                    .offset = 0,
-                    .bytesPerRow = level_width * 2,
-                    .rowsPerImage = level_height,
-                };
-                const wgpu::Extent3D write_size{
-                    .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
-                context_.device.GetQueue().WriteTexture(
-                    &destination, next.data(), next.size() * sizeof(uint16_t), &layout,
-                    &write_size);
+                std::span<const uint16_t> source = upload_pixels;
+                uint32_t source_width = tex_width;
+                uint32_t source_height = tex_height;
+                std::vector<uint16_t> level_pixels;
+                for (uint32_t level = 1; level < level_count; ++level)
+                {
+                    uint32_t level_width = 1;
+                    uint32_t level_height = 1;
+                    std::vector<uint16_t> next = downsample_2x2(source, source_width,
+                                                                source_height, level_width,
+                                                                level_height);
 
-                level_pixels = std::move(next);
-                source = level_pixels;
-                source_width = level_width;
-                source_height = level_height;
+                    const wgpu::TexelCopyTextureInfo destination{
+                        .texture = image_texture_,
+                        .mipLevel = level,
+                    };
+                    const wgpu::TexelCopyBufferLayout layout{
+                        .offset = 0,
+                        .bytesPerRow = level_width * 2,
+                        .rowsPerImage = level_height,
+                    };
+                    const wgpu::Extent3D write_size{
+                        .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
+                    context_.device.GetQueue().WriteTexture(
+                        &destination, next.data(), next.size() * sizeof(uint16_t), &layout,
+                        &write_size);
+
+                    level_pixels = std::move(next);
+                    source = level_pixels;
+                    source_width = level_width;
+                    source_height = level_height;
+                }
             }
         }
         catch (const std::bad_alloc &)

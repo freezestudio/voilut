@@ -99,6 +99,11 @@
 
 ## 窗宽窗位映射与显示
 
+- 位深一律取文件属性：TIFF `BitsPerSample`、DICOM `BitsStored`（`ImageMeta` /
+  `RegionInfo.bits_per_sample`）；DICOM 的 `BitsAllocated` 只用于
+  `RegionInfo.bits_allocated` 与字节宽计算。窗宽上限用 `max_stored_value()`（2^bits-1），
+  自动窗 / ROI 窗最小宽用 `min_auto_width()`；8 位无符号像素走 `R8Uint` 纹理
+  （`fits_uint8_storage()`），有符号偏移像素仍用 `R16Uint`。
 - `WindowParams`（128 字节）与 `shaders/image.wgsl` 逐字段一致；前 8 个 float 之后是
   4 个细节矩形、4 个层号、原图尺寸；`mode` 字段区分
   简化公式（默认）与 DICOM 精确公式（C.11.2.1.2.1）。改公式必须同时改

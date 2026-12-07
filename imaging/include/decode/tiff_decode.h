@@ -1,6 +1,6 @@
 /// @file tiff_decode.h
-/// @brief 16 位单通道灰度 TIFF 解码（基于 libtiff）。
-/// @details 支持 16 位灰度与常见压缩。
+/// @brief 单通道灰度 TIFF 解码（基于 libtiff）。
+/// @details 支持 8 / 16 位整数、32 位浮点与常见压缩；位深取自 `BitsPerSample`。
 
 #pragma once
 

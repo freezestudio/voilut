@@ -61,7 +61,7 @@ namespace voilut
 
         /// @brief 把一行源字节拷贝到目标（处理 8 位扩展；libtiff 已完成字节交换）。
         template <typename T>
-        void copy_row(T *dst, const uint8_t *src, uint32_t count, uint16_t bits)
+        void copy_row(T *dst, const uint8_t *src, uint32_t count, uint32_t bits)
         {
             if (bits == 8)
             {
@@ -115,7 +115,8 @@ namespace voilut
             RegionInfo info;
             info.width = width;
             info.height = height;
-            info.bits_per_sample = bits;
+            info.bits_per_sample = bits; // TIFF 只有 BitsPerSample，兼作有效位深与存储位宽。
+            info.bits_allocated = bits;
             info.name = file_name_of(path);
             info.initial_invert = photometric == PHOTOMETRIC_MINISWHITE;
             info.scale.is_float = sample_format == SAMPLEFORMAT_IEEEFP;
@@ -217,7 +218,7 @@ namespace voilut
             }
 
             const bool is_float = info_.sample_type == SampleType::Float32;
-            const size_t bytes_per_pixel = info_.bits_per_sample / 8;
+            const size_t bytes_per_pixel = info_.bits_allocated / 8;
 
             if (TIFFIsTiled(tif.get()))
             {
@@ -261,12 +262,12 @@ namespace voilut
                             if (is_float)
                             {
                                 copy_row(region.f32.data() + dst_index, src, rx1 - rx0,
-                                         info_.bits_per_sample);
+                                         info_.bits_allocated);
                             }
                             else
                             {
                                 copy_row(region.u16.data() + dst_index, src, rx1 - rx0,
-                                         info_.bits_per_sample);
+                                         info_.bits_allocated);
                             }
                         }
                     }
@@ -290,11 +291,11 @@ namespace voilut
                     const size_t dst_index = static_cast<size_t>(ry - y0) * rw;
                     if (is_float)
                     {
-                        copy_row(region.f32.data() + dst_index, src, rw, info_.bits_per_sample);
+                        copy_row(region.f32.data() + dst_index, src, rw, info_.bits_allocated);
                     }
                     else
                     {
-                        copy_row(region.u16.data() + dst_index, src, rw, info_.bits_per_sample);
+                        copy_row(region.u16.data() + dst_index, src, rw, info_.bits_allocated);
                     }
                 }
             }
@@ -383,7 +384,7 @@ namespace voilut
                 return std::unexpected(std::string("无法定位 TIFF 第 0 页"));
             }
 
-            const size_t bytes_per_pixel = info_.bits_per_sample / 8;
+            const size_t bytes_per_pixel = info_.bits_allocated / 8;
             std::vector<uint16_t> counts;
             std::vector<uint64_t> sums_u16;
             std::vector<double> sums_f32;
@@ -478,7 +479,7 @@ namespace voilut
                                     std::memcpy(&value, tile.data() + local, sizeof(value));
                                     add_sample(gx, gy, 0, value);
                                 }
-                                else if (info_.bits_per_sample == 8)
+                                else if (info_.bits_allocated == 8)
                                 {
                                     add_sample(gx, gy, tile[local], 0.0f);
                                 }
@@ -516,7 +517,7 @@ namespace voilut
                             std::memcpy(&value, row_buffer.data() + offset, sizeof(value));
                             add_sample(gx, gy, 0, value);
                         }
-                        else if (info_.bits_per_sample == 8)
+                        else if (info_.bits_allocated == 8)
                         {
                             add_sample(gx, gy, row_buffer[offset], 0.0f);
                         }
