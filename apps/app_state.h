@@ -146,6 +146,10 @@ namespace voilut::app
         uint32_t detail_request_frame = 0;
         voilut::Rect detail_loaded{};
         uint32_t detail_loaded_frame = 0;
+        /// 细节层对应的 CPU 像素副本（探针 1:1 取值；上传成功后写入）。
+        std::array<std::vector<uint16_t>, DetailCache::kCapacity> detail_pixels_u16;
+        std::array<std::vector<float>, DetailCache::kCapacity> detail_pixels_f32;
+        bool hover_from_detail = false; ///< 当前探针值是否来自细节层。
         DetailCache detail_cache;
         uint64_t detail_clock = 0;
         voilut::Viewport detail_last_viewport{};

@@ -388,6 +388,14 @@ namespace voilut::app
         state->detail_loaded_frame = 0;
         state->detail_request = {};
         state->detail_cache.clear();
+        for (auto &pixels : state->detail_pixels_u16)
+        {
+            pixels.clear();
+        }
+        for (auto &pixels : state->detail_pixels_f32)
+        {
+            pixels.clear();
+        }
         state->detail_clock = 0;
         state->renderer->clear_detail();
 
@@ -558,7 +566,48 @@ namespace voilut::app
         const double sample_y =
             image_y * static_cast<double>(texture_height) / state->image->meta.height;
         bool valid = false;
-        if (state->image->pixel_type == voilut::DecodedImage::PixelType::Float32)
+        bool from_detail = false;
+        state->hover_from_detail = false;
+
+        // 大图优先进细节层：缓存里有当前帧、包含光标位置的 1:1 像素。
+        if (state->region_source != nullptr)
+        {
+            std::array<DetailCacheEntry, DetailCache::kCapacity> cached{};
+            const size_t count = state->detail_cache.collect(frame, cached);
+            const bool is_float =
+                state->image->pixel_type == voilut::DecodedImage::PixelType::Float32;
+            for (size_t i = 0; i < count; ++i)
+            {
+                const voilut::Rect &r = cached[i].rect;
+                const size_t layer = static_cast<size_t>(cached[i].layer);
+                if (is_float)
+                {
+                    const auto &pixels = state->detail_pixels_f32[layer];
+                    const auto index = detail_pixel_index(r, image_x, image_y, pixels.size());
+                    if (index)
+                    {
+                        state->hover_value = static_cast<double>(pixels[*index]);
+                        valid = true;
+                        from_detail = true;
+                        break;
+                    }
+                }
+                else
+                {
+                    const auto &pixels = state->detail_pixels_u16[layer];
+                    const auto index = detail_pixel_index(r, image_x, image_y, pixels.size());
+                    if (index)
+                    {
+                        state->hover_value = static_cast<double>(pixels[*index]);
+                        valid = true;
+                        from_detail = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!valid && state->image->pixel_type == voilut::DecodedImage::PixelType::Float32)
         {
             const auto value = voilut::pixel_at_float(state->image->frame_floats(frame),
                                                       texture_width, texture_height, sample_x,
@@ -569,7 +618,7 @@ namespace voilut::app
                 valid = true;
             }
         }
-        else
+        else if (!valid)
         {
             const auto value = voilut::pixel_at(state->image->frame_pixels(frame),
                                                 texture_width, texture_height, sample_x,
@@ -580,6 +629,7 @@ namespace voilut::app
                 valid = true;
             }
         }
+        state->hover_from_detail = from_detail;
         if (valid)
         {
             state->hover_valid = true;
@@ -620,6 +670,37 @@ namespace voilut::app
             state->renderer->set_detail_entries(
                 std::span<const voilut::DetailLayer>(entries.data(), count));
         }
+
+        /// @brief 计算当前视口对应的原图可见 AABB（已裁剪到图像范围）。
+        /// @return 可见区域有效时返回 true。
+        bool visible_source_rect(const AppState *state, double &min_x, double &min_y,
+                                 double &max_x, double &max_y)
+        {
+            if (state->image == nullptr)
+            {
+                return false;
+            }
+            const std::array<std::pair<double, double>, 4> corners = {
+                screen_to_original(state, 0.0, 0.0),
+                screen_to_original(state, state->viewport_width, 0.0),
+                screen_to_original(state, 0.0, state->viewport_height),
+                screen_to_original(state, state->viewport_width, state->viewport_height),
+            };
+            min_x = max_x = corners[0].first;
+            min_y = max_y = corners[0].second;
+            for (const auto &corner : corners)
+            {
+                min_x = std::min(min_x, corner.first);
+                max_x = std::max(max_x, corner.first);
+                min_y = std::min(min_y, corner.second);
+                max_y = std::max(max_y, corner.second);
+            }
+            min_x = std::clamp(min_x, 0.0, static_cast<double>(state->image->meta.width));
+            max_x = std::clamp(max_x, 0.0, static_cast<double>(state->image->meta.width));
+            min_y = std::clamp(min_y, 0.0, static_cast<double>(state->image->meta.height));
+            max_y = std::clamp(max_y, 0.0, static_cast<double>(state->image->meta.height));
+            return max_x - min_x >= 1.0 && max_y - min_y >= 1.0;
+        }
     } // namespace
 
     /// @brief 视口停止变化后按需加载 1:1 细节纹理（虚拟切片 Phase 1b）。
@@ -654,7 +735,7 @@ namespace voilut::app
             if (result && current && state->region_source != nullptr &&
                 state->renderer != nullptr)
             {
-                const voilut::PixelRegion &region = *result;
+                voilut::PixelRegion region = std::move(*result);
                 const int32_t layer = state->detail_cache.pick_layer();
                 const bool is_float =
                     state->image->pixel_type == voilut::DecodedImage::PixelType::Float32;
@@ -668,6 +749,18 @@ namespace voilut::app
                               region.height, region.u16);
                 if (uploaded)
                 {
+                    if (is_float)
+                    {
+                        state->detail_pixels_f32[static_cast<size_t>(layer)] =
+                            std::move(region.f32);
+                        state->detail_pixels_u16[static_cast<size_t>(layer)].clear();
+                    }
+                    else
+                    {
+                        state->detail_pixels_u16[static_cast<size_t>(layer)] =
+                            std::move(region.u16);
+                        state->detail_pixels_f32[static_cast<size_t>(layer)].clear();
+                    }
                     if (state->detail_loaded.width == 0.0)
                     {
                         std::println("细节纹理已启用：{}×{}（层 {}）", region.width, region.height,
@@ -684,6 +777,31 @@ namespace voilut::app
                     state->detail_loaded = rect;
                     state->detail_loaded_frame = state->frame_index;
                     sync_detail_entries(state);
+
+                    // 大视口由多块组成：如果还有未覆盖的块，继续请求下一块。
+                    double vx0 = 0.0;
+                    double vy0 = 0.0;
+                    double vx1 = 0.0;
+                    double vy1 = 0.0;
+                    if (visible_source_rect(state, vx0, vy0, vx1, vy1))
+                    {
+                        const double layer_size =
+                            static_cast<double>(voilut::ImageRenderer::kDetailLayerSize);
+                        std::array<DetailCacheEntry, DetailCache::kCapacity> cached{};
+                        const bool cache_full =
+                            state->detail_cache.collect(state->frame_index, cached) >=
+                            DetailCache::kCapacity;
+                        if (!cache_full &&
+                            (vx1 - vx0 > layer_size || vy1 - vy0 > layer_size) &&
+                            plan_detail_tile_request(
+                                state->detail_cache, state->image->meta.width,
+                                state->image->meta.height, vx0, vy0, vx1, vy1,
+                                state->frame_index, voilut::ImageRenderer::kDetailLayerSize))
+                        {
+                            state->detail_dirty = true;
+                            state->detail_changed_at = now;
+                        }
+                    }
                 }
                 else
                 {
@@ -749,28 +867,11 @@ namespace voilut::app
             return;
         }
 
-        const std::array<std::pair<double, double>, 4> corners = {
-            screen_to_original(state, 0.0, 0.0),
-            screen_to_original(state, state->viewport_width, 0.0),
-            screen_to_original(state, 0.0, state->viewport_height),
-            screen_to_original(state, state->viewport_width, state->viewport_height),
-        };
-        double min_x = corners[0].first;
-        double max_x = corners[0].first;
-        double min_y = corners[0].second;
-        double max_y = corners[0].second;
-        for (const auto &corner : corners)
-        {
-            min_x = std::min(min_x, corner.first);
-            max_x = std::max(max_x, corner.first);
-            min_y = std::min(min_y, corner.second);
-            max_y = std::max(max_y, corner.second);
-        }
-        min_x = std::clamp(min_x, 0.0, static_cast<double>(meta.width));
-        max_x = std::clamp(max_x, 0.0, static_cast<double>(meta.width));
-        min_y = std::clamp(min_y, 0.0, static_cast<double>(meta.height));
-        max_y = std::clamp(max_y, 0.0, static_cast<double>(meta.height));
-        if (max_x - min_x < 1.0 || max_y - min_y < 1.0)
+        double min_x = 0.0;
+        double min_y = 0.0;
+        double max_x = 0.0;
+        double max_y = 0.0;
+        if (!visible_source_rect(state, min_x, min_y, max_x, max_y))
         {
             state->detail_dirty = false;
             return;
@@ -785,9 +886,16 @@ namespace voilut::app
             return;
         }
 
-        const auto planned = plan_detail_request(
-            state->detail_cache, meta.width, meta.height, min_x, min_y, max_x, max_y,
-            state->frame_index, voilut::ImageRenderer::kDetailLayerSize);
+        const double layer_size = static_cast<double>(voilut::ImageRenderer::kDetailLayerSize);
+        const bool large_viewport = (max_x - min_x) > layer_size || (max_y - min_y) > layer_size;
+        const auto planned =
+            large_viewport
+                ? plan_detail_tile_request(state->detail_cache, meta.width, meta.height, min_x,
+                                           min_y, max_x, max_y, state->frame_index,
+                                           voilut::ImageRenderer::kDetailLayerSize)
+                : plan_detail_request(state->detail_cache, meta.width, meta.height, min_x, min_y,
+                                      max_x, max_y, state->frame_index,
+                                      voilut::ImageRenderer::kDetailLayerSize);
         if (!planned)
         {
             state->detail_dirty = false;

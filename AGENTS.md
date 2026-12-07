@@ -145,6 +145,12 @@
   缓存策略在 `apps/detail_cache.h`（不依赖 GPU），由 `detail_cache_test` 覆盖
   选层/覆盖判断/按帧收集/LRU；`detail_integration_test` 用计数版 `RegionSource`
   验证缓存命中时不再调用 `read_region`。改策略时先补测试再接 `update_detail`。
+- 大视口（可见区域 > 2048²）由 `plan_detail_tile_request` 按原图网格分块，
+  一次加载一块、最多 4 层联合覆盖 4K 的 2×2；不要退回“只请求中心一块”。
+  细节上传成功后把像素移入 `AppState::detail_pixels_u16/f32`，探针优先用
+  `detail_pixel_index` 读 1:1 值；清图/换帧时同步清理这些 CPU 副本。
+- 着色器 `sample_detail` 必须按 `rect.zw`（实际上传区域）换算纹素坐标，
+  不能用 `textureDimensions(detail, 0)` 的 2048² 层尺寸。
 - 大图预览路径：`DecodedImage.meta.width/height` 是**原图逻辑尺寸**，
   `preview_width/height` 是纹理尺寸（0 表示两者相同）；像素索引用
   `texture_width()/texture_height()`，不要用 `meta.width` 索引 `pixels`。

@@ -143,6 +143,36 @@ namespace voilut::app
         std::array<DetailCacheEntry, kCapacity> entries_{};
     };
 
+    /// @brief 计算光标在细节区域内的像素下标（原图坐标 → 区域内行优先下标）。
+    /// @param rect 细节区域（原图坐标，宽高为整数）。
+    /// @param x 原图坐标 x（可为小数）。
+    /// @param y 原图坐标 y。
+    /// @param pixel_count 该层 CPU 像素数量（用于越界保护）。
+    /// @return 有效下标；点不在区域内或下标越界时返回 `std::nullopt`。
+    [[nodiscard]] inline std::optional<size_t> detail_pixel_index(
+        const voilut::Rect &rect, double x, double y, size_t pixel_count) noexcept
+    {
+        if (rect.width < 1.0 || rect.height < 1.0 || x < rect.x || y < rect.y ||
+            x >= rect.x + rect.width || y >= rect.y + rect.height)
+        {
+            return std::nullopt;
+        }
+        const size_t width = static_cast<size_t>(rect.width);
+        const size_t height = static_cast<size_t>(rect.height);
+        const size_t lx = static_cast<size_t>(std::floor(x - rect.x));
+        const size_t ly = static_cast<size_t>(std::floor(y - rect.y));
+        if (lx >= width || ly >= height)
+        {
+            return std::nullopt;
+        }
+        const size_t index = ly * width + lx;
+        if (index >= pixel_count)
+        {
+            return std::nullopt;
+        }
+        return index;
+    }
+
     /// @brief 计算下一次细节读取请求（缓存已覆盖可见区域时返回 nullopt）。
     /// @param cache 当前缓存。
     /// @param image_width 原图宽。
@@ -206,5 +236,69 @@ namespace voilut::app
             .width = static_cast<double>(wanted_width),
             .height = static_cast<double>(wanted_height),
         };
+    }
+
+    /// @brief 为大视口规划下一块未覆盖的细节区域（按 layer_size 网格切分）。
+    /// @details 可见区域大于单层细节纹理时，`plan_detail_request` 的“中心 + 预取”
+    ///          只能覆盖其中一部分；这里按原图像素网格逐块请求，直到缓存覆盖整个
+    ///          可见区域（4 层缓存可覆盖 4K 视口的 2×2 块）。
+    /// @param cache 当前缓存。
+    /// @param image_width 原图宽。
+    /// @param image_height 原图高。
+    /// @param x0 可见区域左上 x（原图坐标）。
+    /// @param y0 可见区域左上 y。
+    /// @param x1 可见区域右下 x。
+    /// @param y1 可见区域右下 y。
+    /// @param frame 当前帧。
+    /// @param layer_size 细节纹理层边长（默认 2048）。
+    /// @return 下一块未覆盖区域；全部覆盖或区域非法时返回 `std::nullopt`。
+    [[nodiscard]] inline std::optional<voilut::Rect> plan_detail_tile_request(
+        const DetailCache &cache, uint32_t image_width, uint32_t image_height, double x0,
+        double y0, double x1, double y1, uint32_t frame, uint32_t layer_size = 2048)
+    {
+        if (image_width == 0 || image_height == 0 || layer_size == 0)
+        {
+            return std::nullopt;
+        }
+        x0 = std::clamp(x0, 0.0, static_cast<double>(image_width));
+        x1 = std::clamp(x1, 0.0, static_cast<double>(image_width));
+        y0 = std::clamp(y0, 0.0, static_cast<double>(image_height));
+        y1 = std::clamp(y1, 0.0, static_cast<double>(image_height));
+        if (x1 - x0 < 1.0 || y1 - y0 < 1.0)
+        {
+            return std::nullopt;
+        }
+
+        const uint32_t tile = layer_size;
+        const uint32_t start_x = static_cast<uint32_t>(std::floor(x0 / tile)) * tile;
+        const uint32_t start_y = static_cast<uint32_t>(std::floor(y0 / tile)) * tile;
+        for (uint32_t ty = start_y; static_cast<double>(ty) < y1; ty += tile)
+        {
+            const uint32_t tile_height = std::min(tile, image_height - ty);
+            if (tile_height == 0)
+            {
+                break;
+            }
+            for (uint32_t tx = start_x; static_cast<double>(tx) < x1; tx += tile)
+            {
+                const uint32_t tile_width = std::min(tile, image_width - tx);
+                if (tile_width == 0)
+                {
+                    break;
+                }
+                if (!cache.covers(static_cast<double>(tx), static_cast<double>(ty),
+                                  static_cast<double>(tx + tile_width),
+                                  static_cast<double>(ty + tile_height), frame))
+                {
+                    return voilut::Rect{
+                        .x = static_cast<double>(tx),
+                        .y = static_cast<double>(ty),
+                        .width = static_cast<double>(tile_width),
+                        .height = static_cast<double>(tile_height),
+                    };
+                }
+            }
+        }
+        return std::nullopt;
     }
 } // namespace voilut::app

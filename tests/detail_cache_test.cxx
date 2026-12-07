@@ -77,6 +77,47 @@ int main()
     check(small.has_value() && small->width == 200.0 && small->height == 100.0,
           "小图请求被裁剪到图像尺寸");
 
+    std::printf("7) 大视口分块覆盖\n");
+    cache.clear();
+    const auto tile1 = voilut::app::plan_detail_tile_request(cache, 3840, 2160, 0.0, 0.0,
+                                                             3840.0, 2160.0, 0);
+    check(tile1.has_value() && tile1->x == 0.0 && tile1->y == 0.0 &&
+              tile1->width == 2048.0 && tile1->height == 2048.0,
+          "4K 视口第一块 2048²");
+    cache.store(0, *tile1, 0, 100);
+    const auto tile2 = voilut::app::plan_detail_tile_request(cache, 3840, 2160, 0.0, 0.0,
+                                                             3840.0, 2160.0, 0);
+    check(tile2.has_value() && tile2->x == 2048.0 && tile2->y == 0.0 &&
+              tile2->width == 1792.0,
+          "第二块按网格对齐并裁剪到 3840");
+    cache.store(1, *tile2, 0, 101);
+    const auto tile3 = voilut::app::plan_detail_tile_request(cache, 3840, 2160, 0.0, 0.0,
+                                                             3840.0, 2160.0, 0);
+    check(tile3.has_value() && tile3->x == 0.0 && tile3->y == 2048.0 &&
+              tile3->height == 112.0,
+          "第三块覆盖底部 112 行");
+    cache.store(2, *tile3, 0, 102);
+    const auto tile4 = voilut::app::plan_detail_tile_request(cache, 3840, 2160, 0.0, 0.0,
+                                                             3840.0, 2160.0, 0);
+    check(tile4.has_value() && tile4->x == 2048.0 && tile4->y == 2048.0,
+          "第四块补齐右下角");
+    cache.store(3, *tile4, 0, 103);
+    check(!voilut::app::plan_detail_tile_request(cache, 3840, 2160, 0.0, 0.0, 3840.0,
+                                                 2160.0, 0)
+               .has_value(),
+          "四块覆盖 3840×2160 后不再请求");
+
+    std::printf("8) 细节像素下标（探针 1:1）\n");
+    const auto detail_rect = rect(100.0, 50.0, 4.0, 3.0);
+    const auto inside = voilut::app::detail_pixel_index(detail_rect, 100.5, 52.9, 12);
+    check(inside.has_value() && *inside == 8, "区域内小数坐标 → 行优先下标");
+    check(!voilut::app::detail_pixel_index(detail_rect, 99.9, 50.0, 12).has_value(),
+          "左侧越界返回 nullopt");
+    check(!voilut::app::detail_pixel_index(detail_rect, 104.0, 50.0, 12).has_value(),
+          "右边界（x == x+w）返回 nullopt");
+    check(!voilut::app::detail_pixel_index(detail_rect, 100.0, 52.0, 7).has_value(),
+          "CPU 像素不足时返回 nullopt");
+
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;
 }

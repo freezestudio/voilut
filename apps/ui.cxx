@@ -4,6 +4,7 @@
 #include "ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <format>
 #include <fstream>
@@ -483,11 +484,15 @@ namespace voilut::app
         {
             ImGui::TextDisabled("预览：纹理降采样 1/%u", state->renderer->preview_scale());
         }
-        if (state->image->preview_width != 0 && state->detail_loaded.width > 0.0)
+        if (state->image->preview_width != 0 && state->detail_enabled &&
+            state->viewport.scale >= 0.75)
         {
-            ImGui::TextDisabled("细节：%.0f×%.0f @ (%.0f, %.0f)", state->detail_loaded.width,
-                                state->detail_loaded.height, state->detail_loaded.x,
-                                state->detail_loaded.y);
+            std::array<DetailCacheEntry, DetailCache::kCapacity> cached{};
+            const size_t count = state->detail_cache.collect(state->frame_index, cached);
+            if (count > 0)
+            {
+                ImGui::TextDisabled("细节：%zu 块（1:1）", count);
+            }
         }
 
         if (meta.frame_count > 1)
@@ -728,7 +733,12 @@ namespace voilut::app
                 ImGui::Text("像素 (%d, %d) = %.0f → 显示 %d", state->hover_x, state->hover_y,
                             state->hover_value, static_cast<int>(std::lround(ratio * 255.0)));
             }
-            if (state->image->preview_width != 0)
+            if (state->hover_from_detail)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("（1:1 细节值）");
+            }
+            else if (state->image->preview_width != 0)
             {
                 ImGui::SameLine();
                 ImGui::TextDisabled("（预览值）");
