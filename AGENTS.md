@@ -64,7 +64,7 @@
 - 涉及窗宽窗位数值语义时，至少验证：自动窗、ROI 窗、拖动调窗、预设窗
   四条路径都能改变显示，且 VOI 两种公式的边界值正确。前四项与 VOI 已有 CTest 覆盖，
   先跑 `ctest --test-dir build --output-on-failure`（窗口模型 / TIFF / DICOM /
-  区域源 / 细节缓存 / 多帧预览共 10 个测试）；
+  区域源 / 细节缓存 / 多帧预览共 16 个测试）；
   涉及渲染时再用真实 TIFF/DICOM 图像跑一次 `./build/windower <图像>`。
 - 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，构建
   `voilut_model` + 4 个无依赖测试（window_model / texture_prepare / detail_cache / detail_integration），
@@ -180,6 +180,9 @@
   存入 `padding`，统计 / 直方图 / ROI 必须传 `ValueExclusion`，新增统计路径也不例外。
   浮点窗宽下限按值域比例计算：`auto_window` / `preset_window` / `drag_window` /
   `apply_window` / 键盘步进都已分支，新加窗操作时要同步处理。
+- HighBit 左对齐：`HighBit > BitsStored-1` 时 GDCM 会按 BitsStored 掩码而丢失高位，
+  全量解码必须改用原始 PixelData 右移还原；区域读取 / 流式预览回退全量解码，
+  压缩且左对齐的 DICOM 明确报错。显式 VR 大端与左对齐组合有 CTest fixture。
 
 ## 发行构建（单文件）
 

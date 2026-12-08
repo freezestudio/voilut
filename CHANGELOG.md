@@ -15,6 +15,10 @@
 
 - TIFF 仅接受 MINISBLACK / MINISWHITE 光度解释；调色板 / CFA 等不再被误当灰度
   索引显示，`decode_test` 增加调色板 fixture 覆盖。
+- DICOM `HighBit > BitsStored-1` 的左对齐像素改为从原始 PixelData 右移还原；
+  区域读取 / 流式预览回退全量解码，压缩且左对齐时明确报错。
+- 新增 `dicom_highbit_test` / `dicom_bigendian_test` / `dicom_highbit_be_test`，
+  覆盖左对齐、显式 VR 大端及两者组合。
 - 负 `RescaleSlope` 的影像显示方向：显示层自动对灰度做一次反转，探针读数与
   界面标注保持同一口径。
 - 重新开启「高分辨率细节」后不再需要移动视口：开关边沿会主动标脏并重新请求。

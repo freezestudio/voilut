@@ -138,6 +138,45 @@ namespace voilut
             return values;
         }
 
+        /// @brief 全图内存降采样（高比特左对齐的回退路径使用）。
+        std::vector<uint16_t> downsample_box(std::span<const uint16_t> src, uint32_t src_width,
+                                             uint32_t src_height, uint32_t out_width,
+                                             uint32_t out_height)
+        {
+            std::vector<uint16_t> dst(static_cast<size_t>(out_width) * out_height);
+            for (uint32_t oy = 0; oy < out_height; ++oy)
+            {
+                const uint32_t y0 = static_cast<uint32_t>(
+                    static_cast<uint64_t>(oy) * src_height / out_height);
+                uint32_t y1 = static_cast<uint32_t>(
+                    static_cast<uint64_t>(oy + 1) * src_height / out_height);
+                y1 = std::max(y0 + 1, std::min(y1, src_height));
+                for (uint32_t ox = 0; ox < out_width; ++ox)
+                {
+                    const uint32_t x0 = static_cast<uint32_t>(
+                        static_cast<uint64_t>(ox) * src_width / out_width);
+                    uint32_t x1 = static_cast<uint32_t>(
+                        static_cast<uint64_t>(ox + 1) * src_width / out_width);
+                    x1 = std::max(x0 + 1, std::min(x1, src_width));
+                    uint64_t sum = 0;
+                    uint64_t count = 0;
+                    for (uint32_t y = y0; y < y1; ++y)
+                    {
+                        const uint16_t *row =
+                            src.data() + static_cast<size_t>(y) * src_width;
+                        for (uint32_t x = x0; x < x1; ++x)
+                        {
+                            sum += row[x];
+                            ++count;
+                        }
+                    }
+                    dst[static_cast<size_t>(oy) * out_width + ox] =
+                        static_cast<uint16_t>((sum + count / 2) / count);
+                }
+            }
+            return dst;
+        }
+
         std::expected<RegionInfo, std::string> read_dicom_info(const std::string &path)
         {
             gdcm::ImageRegionReader reader;
@@ -160,6 +199,9 @@ namespace voilut
                 read_us(dataset, gdcm::Tag(0x0028, 0x0101)).value_or(bits_allocated.value_or(0));
             const auto representation =
                 read_us(dataset, gdcm::Tag(0x0028, 0x0103)).value_or(0);
+            const auto high_bit = read_us(dataset, gdcm::Tag(0x0028, 0x0102));
+            const uint32_t right_shift =
+                (high_bit && *high_bit >= bits_stored) ? (*high_bit + 1 - bits_stored) : 0;
             const std::string photometric = read_string(dataset, gdcm::Tag(0x0028, 0x0004));
             if (samples != 1)
             {
@@ -200,6 +242,7 @@ namespace voilut
             info.frame_count = frames;
             info.bits_per_sample = bits_stored; // 有效位深（与全量解码一致）。
             info.bits_allocated = *bits_allocated; // 存储字节宽（BitsStored 可能更小）。
+            info.right_shift = right_shift;
             info.name = file_name_of(path);
             info.initial_invert = photometric == "MONOCHROME1";
             info.scale = ValueScale{
@@ -318,6 +361,36 @@ namespace voilut
             const uint32_t rw = x1 - x0;
             const uint32_t rh = y1 - y0;
 
+            // HighBit 左对齐：GDCM 的区域读取按 BitsStored 掩码，会丢失高位；
+            // 这里退回全量解码（已做右移还原）后裁剪。总量受 decode_dicom 的内存上限约束。
+            if (info_.right_shift > 0)
+            {
+                auto full = decode_dicom(path_);
+                if (!full)
+                {
+                    return std::unexpected(full.error());
+                }
+                const auto pixels = full->frame_pixels(frame);
+                if (pixels.empty())
+                {
+                    return std::unexpected(std::string("HighBit 左对齐：帧像素数据不可用"));
+                }
+                PixelRegion result;
+                result.x = x0;
+                result.y = y0;
+                result.width = rw;
+                result.height = rh;
+                result.u16.resize(static_cast<size_t>(rw) * rh);
+                for (uint32_t row = 0; row < rh; ++row)
+                {
+                    std::memcpy(result.u16.data() + static_cast<size_t>(row) * rw,
+                                pixels.data() + static_cast<size_t>(y0 + row) * full->meta.width +
+                                    x0,
+                                static_cast<size_t>(rw) * sizeof(uint16_t));
+                }
+                return result;
+            }
+
             gdcm::ImageRegionReader reader;
             reader.SetFileName(path_.c_str());
             if (!reader.ReadInformation())
@@ -416,6 +489,51 @@ namespace voilut
             const uint64_t total_bytes =
                 static_cast<uint64_t>(width) * height * info_.frame_count *
                 (info_.bits_allocated / 8);
+
+            // HighBit 左对齐：区域读取路径无法还原高位，需全量解码后降采样。
+            if (info_.right_shift > 0 &&
+                (std::max(width, height) > max_dimension || total_bytes > kMaxDecodeBytes))
+            {
+                if (total_bytes > kMaxDecodeBytes)
+                {
+                    return std::unexpected(
+                        std::string("HighBit 左对齐的大图预览暂不支持（超过内存上限）"));
+                }
+                auto full = decode_dicom(path_);
+                if (!full)
+                {
+                    return std::unexpected(full.error());
+                }
+                const auto frame_pixels = full->frame_pixels(frame);
+                if (frame_pixels.empty())
+                {
+                    return std::unexpected(std::string("HighBit 左对齐：帧像素数据不可用"));
+                }
+                const uint32_t scale = (std::max(width, height) + max_dimension - 1) /
+                                       max_dimension;
+                const uint32_t out_width = std::max(1u, width / scale);
+                const uint32_t out_height = std::max(1u, height / scale);
+                preview.preview_width = out_width;
+                preview.preview_height = out_height;
+                preview.pixels = downsample_box(frame_pixels, width, height, out_width,
+                                                out_height);
+                const ImageStats stats = compute_stats(preview.pixels, info_.padding);
+                preview.meta = {
+                    .width = width,
+                    .height = height,
+                    .bits_per_sample = info_.bits_per_sample,
+                    .samples_per_pixel = 1,
+                    .frame_count = info_.frame_count,
+                    .is_float = false,
+                    .min_value = stats.min_value,
+                    .max_value = stats.max_value,
+                    .p1 = stats.p1,
+                    .p99 = stats.p99,
+                    .value_range = stats.value_range,
+                };
+                return preview;
+            }
+
             if (std::max(width, height) <= max_dimension && total_bytes <= kMaxDecodeBytes)
             {
                 auto full = decode_dicom(path_);

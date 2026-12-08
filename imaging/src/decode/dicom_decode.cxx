@@ -177,7 +177,7 @@ namespace voilut
         std::expected<DecodedImage, std::string> assemble_decoded(
             const std::string &path, const uint8_t *raw, unsigned int width, unsigned int height,
             unsigned int bits_allocated, unsigned int bits_stored, bool is_signed, bool monochrome1,
-            unsigned int frame_count, const gdcm::DataSet &dataset)
+            unsigned int frame_count, const gdcm::DataSet &dataset, uint32_t right_shift = 0)
         {
             if (width == 0 || height == 0)
             {
@@ -216,13 +216,17 @@ namespace voilut
                     {
                         if (is_signed)
                         {
-                            dst[i] = static_cast<uint16_t>(
-                                static_cast<int32_t>(static_cast<int8_t>(frame_raw[i])) +
-                                static_cast<int32_t>(kSignedOffset));
+                            int32_t value = static_cast<int8_t>(frame_raw[i]);
+                            if (right_shift > 0)
+                            {
+                                value >>= right_shift;
+                            }
+                            dst[i] = static_cast<uint16_t>(value + static_cast<int32_t>(kSignedOffset));
                         }
                         else
                         {
-                            dst[i] = frame_raw[i];
+                            dst[i] = static_cast<uint16_t>(
+                                right_shift > 0 ? (frame_raw[i] >> right_shift) : frame_raw[i]);
                         }
                     }
                 }
@@ -231,13 +235,25 @@ namespace voilut
                     const auto *source = reinterpret_cast<const int16_t *>(frame_raw);
                     for (size_t i = 0; i < count; ++i)
                     {
-                        dst[i] = static_cast<uint16_t>(static_cast<int32_t>(source[i]) +
-                                                          static_cast<int32_t>(kSignedOffset));
+                        int32_t value = source[i];
+                        if (right_shift > 0)
+                        {
+                            value >>= right_shift;
+                        }
+                        dst[i] = static_cast<uint16_t>(value + static_cast<int32_t>(kSignedOffset));
                     }
+                }
+                else if (right_shift == 0)
+                {
+                    std::memcpy(dst, frame_raw, count * sizeof(uint16_t));
                 }
                 else
                 {
-                    std::memcpy(dst, frame_raw, count * sizeof(uint16_t));
+                    const auto *source = reinterpret_cast<const uint16_t *>(frame_raw);
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        dst[i] = static_cast<uint16_t>(source[i] >> right_shift);
+                    }
                 }
             }
 
@@ -390,6 +406,11 @@ namespace voilut
                     return std::unexpected(std::string("仅支持 MONOCHROME 光度解释的 DICOM"));
                 }
 
+                const gdcm::DataSet &dataset = reader.GetFile().GetDataSet();
+                const auto high_bit = read_us(dataset, gdcm::Tag(0x0028, 0x0102));
+                const uint32_t right_shift =
+                    (high_bit && *high_bit >= bits_stored) ? (*high_bit + 1 - bits_stored) : 0;
+
                 // GDCM 已按传输语法解压，此处得到的是原始像素字节；统一转换为 16 位。
                 // 多帧时 GetBuffer 会写入「全部帧」长度的数据（GetBufferLength 已乘帧数），
                 // 因此必须按全量分配，否则会堆溢出；目前只显示第 1 帧。
@@ -397,7 +418,30 @@ namespace voilut
                 const unsigned int frame_count =
                     image.GetNumberOfDimensions() >= 3 ? image.GetDimensions()[2] : 1;
                 const size_t expected = count * (bits_allocated / 8) * std::max(1u, frame_count);
-                const size_t buffer_length = image.GetBufferLength();
+
+                // HighBit > BitsStored-1 表示像素左对齐；GDCM 会按 BitsStored 掩码而忽略
+                // 左移位数，因此必须改用原始 PixelData 自行右移。
+                const gdcm::ByteValue *raw_pixel_bytes = nullptr;
+                size_t buffer_length = 0;
+                if (right_shift > 0)
+                {
+                    const gdcm::Tag pixel_tag(0x7fe0, 0x0010);
+                    if (dataset.FindDataElement(pixel_tag))
+                    {
+                        raw_pixel_bytes =
+                            dataset.GetDataElement(pixel_tag).GetByteValue();
+                    }
+                    if (raw_pixel_bytes == nullptr)
+                    {
+                        return std::unexpected(
+                            std::string("HighBit 左对齐的压缩 DICOM 暂不支持"));
+                    }
+                    buffer_length = raw_pixel_bytes->GetLength();
+                }
+                else
+                {
+                    buffer_length = image.GetBufferLength();
+                }
                 if (buffer_length < expected)
                 {
                     return std::unexpected(std::format(
@@ -421,26 +465,36 @@ namespace voilut
                     std::println("警告: DICOM 共 {} 帧，受内存上限限制仅加载前 {} 帧", frame_count,
                                  loaded_frames);
                 }
+
+                const uint8_t *pixel_data = nullptr;
                 std::vector<uint8_t> buffer;
-                try
+                if (right_shift > 0)
                 {
-                    buffer.resize(buffer_length);
+                    pixel_data = reinterpret_cast<const uint8_t *>(raw_pixel_bytes->GetPointer());
                 }
-                catch (const std::bad_alloc &)
+                else
                 {
-                    return std::unexpected(std::format(
-                        "内存不足：无法为 {}×{}×{} 帧的 DICOM 分配像素缓冲区", width, height,
-                        frame_count));
-                }
-                if (!image.GetBuffer(reinterpret_cast<char *>(buffer.data())))
-                {
-                    return std::unexpected(std::string("DICOM 像素数据解码失败"));
+                    try
+                    {
+                        buffer.resize(buffer_length);
+                    }
+                    catch (const std::bad_alloc &)
+                    {
+                        return std::unexpected(std::format(
+                            "内存不足：无法为 {}×{}×{} 帧的 DICOM 分配像素缓冲区", width, height,
+                            frame_count));
+                    }
+                    if (!image.GetBuffer(reinterpret_cast<char *>(buffer.data())))
+                    {
+                        return std::unexpected(std::string("DICOM 像素数据解码失败"));
+                    }
+                    pixel_data = buffer.data();
                 }
 
-                return assemble_decoded(path, buffer.data(), width, height, bits_allocated,
+                return assemble_decoded(path, pixel_data, width, height, bits_allocated,
                                         bits_stored, is_signed,
                                         photo == gdcm::PhotometricInterpretation::MONOCHROME1,
-                                        loaded_frames, reader.GetFile().GetDataSet());
+                                        loaded_frames, dataset, right_shift);
             }
         }
 
@@ -471,6 +525,9 @@ namespace voilut
             const auto bits_stored =
                 read_us(dataset, gdcm::Tag(0x0028, 0x0101)).value_or(bits_allocated.value_or(0));
             const auto pixel_representation = read_us(dataset, gdcm::Tag(0x0028, 0x0103)).value_or(0);
+            const auto high_bit = read_us(dataset, gdcm::Tag(0x0028, 0x0102));
+            const uint32_t right_shift =
+                (high_bit && *high_bit >= bits_stored) ? (*high_bit + 1 - bits_stored) : 0;
             const std::string photometric = read_string(dataset, gdcm::Tag(0x0028, 0x0004));
 
             if (!columns || !rows || *columns == 0 || *rows == 0)
@@ -526,7 +583,7 @@ namespace voilut
             return assemble_decoded(
                 path, reinterpret_cast<const uint8_t *>(pixel_bytes->GetPointer()), *columns, *rows,
                 *bits_allocated, bits_stored, pixel_representation != 0,
-                photometric == "MONOCHROME1", loaded_frames, dataset);
+                photometric == "MONOCHROME1", loaded_frames, dataset, right_shift);
         }
     }
 } // namespace voilut

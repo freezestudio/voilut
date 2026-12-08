@@ -43,7 +43,7 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest 必须 **10/10** 通过：
+CTest 必须 **16/16** 通过：
 
 - `window_model_test`
 - `texture_prepare_test`（降采样 / 8 位收窄 / mipmap）
@@ -55,6 +55,9 @@ CTest 必须 **10/10** 通过：
 - `dicom_decode_test`（全量解码 / 窗值 / 区域读取）
 - `dicom_multiframe_fixture`（生成合成多帧 DICOM）
 - `dicom_multiframe_test`（多帧解码 / 区域读取 / 按帧预览）
+- `dicom_highbit_fixture` / `dicom_highbit_test`（BitsStored=12、HighBit=15 左对齐）
+- `dicom_bigendian_fixture` / `dicom_bigendian_test`（显式 VR 大端）
+- `dicom_highbit_be_fixture` / `dicom_highbit_be_test`（左对齐 + 大端）
 
 ### 1.3 单文件检查
 

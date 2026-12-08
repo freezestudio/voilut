@@ -520,6 +520,10 @@ if(BUILD_TESTING)
   target_compile_options(dicom_multiframe_test PRIVATE ${PROJECT_WARNINGS})
   target_link_libraries(dicom_multiframe_test PRIVATE voilut)
 
+  add_executable(dicom_variant_test tests/dicom_variant_test.cxx)
+  target_compile_options(dicom_variant_test PRIVATE ${PROJECT_WARNINGS})
+  target_link_libraries(dicom_variant_test PRIVATE voilut)
+
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
     add_test(NAME dicom_decode_test COMMAND dicom_decode_test
@@ -540,6 +544,39 @@ if(BUILD_TESTING)
     set_tests_properties(dicom_multiframe_fixture PROPERTIES FIXTURES_SETUP dicom_multiframe_fixture)
     set_tests_properties(dicom_multiframe_test PROPERTIES
                          FIXTURES_REQUIRED dicom_multiframe_fixture)
+
+    add_test(NAME dicom_highbit_test COMMAND dicom_variant_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_highbit_fixture.dcm" 12 1000)
+    add_test(NAME dicom_highbit_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_highbit_fixture.dcm"
+                     32 32 1 --bits-stored 12 --high-bit 15)
+    set_tests_properties(dicom_highbit_fixture PROPERTIES FIXTURES_SETUP dicom_highbit_fixture)
+    set_tests_properties(dicom_highbit_test PROPERTIES FIXTURES_REQUIRED dicom_highbit_fixture)
+
+    add_test(NAME dicom_bigendian_test COMMAND dicom_variant_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_bigendian_fixture.dcm" 16 1000)
+    add_test(NAME dicom_bigendian_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_bigendian_fixture.dcm"
+                     32 32 1 --big-endian)
+    set_tests_properties(dicom_bigendian_fixture PROPERTIES FIXTURES_SETUP dicom_bigendian_fixture)
+    set_tests_properties(dicom_bigendian_test PROPERTIES
+                         FIXTURES_REQUIRED dicom_bigendian_fixture)
+
+    add_test(NAME dicom_highbit_be_test COMMAND dicom_variant_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_highbit_be_fixture.dcm" 12 1000)
+    add_test(NAME dicom_highbit_be_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_highbit_be_fixture.dcm"
+                     32 32 1 --bits-stored 12 --high-bit 15 --big-endian)
+    set_tests_properties(dicom_highbit_be_fixture PROPERTIES
+                         FIXTURES_SETUP dicom_highbit_be_fixture)
+    set_tests_properties(dicom_highbit_be_test PROPERTIES
+                         FIXTURES_REQUIRED dicom_highbit_be_fixture)
   else()
     message(STATUS "未找到 Python3，跳过 DICOM fixture 相关测试")
   endif()

@@ -36,6 +36,7 @@ namespace voilut
         SampleType sample_type = SampleType::UInt16; ///< 像素类型。
         uint32_t bits_per_sample = 0; ///< 有效位数（TIFF BitsPerSample / DICOM BitsStored）。
         uint32_t bits_allocated = 0;  ///< 存储位数（8 / 16 / 32），用于计算每像素字节数。
+        uint32_t right_shift = 0;     ///< HighBit 左对齐时需要右移的位数（DICOM）。
         bool initial_invert = false;  ///< MINISWHITE / MONOCHROME1。
         ValueScale scale;              ///< 存储域 ↔ 模态值。
         ValueExclusion padding;        ///< 需要排除的填充值。
