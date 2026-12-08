@@ -69,6 +69,14 @@ namespace voilut::app
     /// @brief 一批细节区域读取结果（大视口并行读取多块）。
     using DetailBatch = std::vector<std::expected<voilut::PixelRegion, std::string>>;
 
+    /// @brief 全量解码切帧的后台预处理结果（不替换 DecodedImage）。
+    struct PreparedFrameResult
+    {
+        voilut::PreparedTexture prepared;
+        voilut::Histogram histogram;
+        voilut::ImageStats stats;
+    };
+
     /// @brief 应用整体状态（回调通过 GLFW 的 user pointer 获取它）。
     struct AppState
     {
@@ -162,6 +170,14 @@ namespace voilut::app
         uint32_t pending_frame = 0;            ///< 加载期间请求的下一帧。
         bool has_pending_frame = false;
 
+        // 全量解码多帧：切帧时把单帧复制到后台线程做纹理预处理。
+        bool direct_frame_loading = false;
+        std::future<std::expected<PreparedFrameResult, std::string>> direct_frame_future;
+        uint32_t direct_frame_request = 0;
+        uint64_t direct_frame_generation = 0;
+        uint32_t pending_direct_frame = 0;
+        bool has_pending_direct_frame = false;
+
         // 细节纹理（虚拟切片 Phase 1b）。
         std::shared_ptr<voilut::RegionSource> region_source; ///< 区域源（虚拟图像）。
         /// 串行化同一 RegionSource 上的预览 / 区域读取（接口约定见 region_source.h）。
@@ -201,9 +217,18 @@ namespace voilut::app
     /// @brief 用户当前请求的帧号（帧加载中显示目标帧，而不是旧帧）。
     [[nodiscard]] inline uint32_t target_frame_index(const AppState &state) noexcept
     {
+        if (state.has_pending_direct_frame)
+        {
+            return state.pending_direct_frame;
+        }
         if (state.has_pending_frame)
         {
             return state.pending_frame;
+        }
+        if (state.direct_frame_loading &&
+            state.direct_frame_generation == state.image_generation)
+        {
+            return state.direct_frame_request;
         }
         if (state.frame_loading && state.frame_request_generation == state.image_generation)
         {

@@ -263,6 +263,15 @@ namespace voilut
     double display_ratio(double value, const WindowSetting &window, bool invert,
                          VoiMode mode) noexcept
     {
+        if (mode == VoiMode::Sigmoid)
+        {
+            // DICOM SIGMOID：1 / (1 + exp(-4 * (v - L) / W))；指数钳制避免溢出。
+            const double width = std::max(window.width, 1e-6);
+            const double exponent =
+                std::clamp(-4.0 * (value - window.level) / width, -60.0, 60.0);
+            const double ratio = 1.0 / (1.0 + std::exp(exponent));
+            return invert ? 1.0 - ratio : ratio;
+        }
         if (mode == VoiMode::Dicom)
         {
             // DICOM PS3.3 C.11.2.1.2.1（线性 VOI LUT）：

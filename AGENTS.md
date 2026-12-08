@@ -64,7 +64,7 @@
 - 涉及窗宽窗位数值语义时，至少验证：自动窗、ROI 窗、拖动调窗、预设窗
   四条路径都能改变显示，且 VOI 两种公式的边界值正确。前四项与 VOI 已有 CTest 覆盖，
   先跑 `ctest --test-dir build --output-on-failure`（窗口模型 / TIFF / DICOM /
-  区域源 / 细节缓存 / 多帧预览共 16 个测试）；
+  区域源 / 细节缓存 / 多帧预览共 20 个测试）；
   涉及渲染时再用真实 TIFF/DICOM 图像跑一次 `./build/windower <图像>`。
 - 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，构建
   `voilut_model` + 4 个无依赖测试（window_model / texture_prepare / detail_cache / detail_integration），
@@ -134,6 +134,9 @@
   后台 `frame_future`（`poll_frame` 应用），不要假设预览 `pixels` 含全部帧。
   帧预览使用 `state->region_source` + `AppState::region_mutex` 串行；细节批量读取
   为每块 `open_region_source` 独立打开，不共享同一 `RegionSource`。
+- 全量解码多帧：`set_frame` 会复制目标帧到后台 `direct_frame_future`，由
+  `poll_direct_frame` 应用；不替换 `DecodedImage`（保留其余帧），不要退回主线程
+  重新生成 mipmap。
 - 浮点 TIFF：`pixel_type = Float32`、数据在 `float_pixels`、`meta.is_float = true`。
   渲染用 `R32Uint` 纹理存 float 位模式，`WindowParams.value_type = 1`，WGSL 用
   `bitcast<f32>` 读取；mipmap 必须在 float 域平均后再按位上传。
@@ -147,7 +150,8 @@
 - 模态值：内部像素仍是存储域（有符号 +32768，uint16 纹理）；UI 的窗位/窗宽、探针、
   ROI 记录必须经 `ValueScale::to_modality` / `to_storage` / `width_to_*` 换算。
   `display_ratio` 与着色器继续使用存储域，不要混用。CT 的 RescaleType 会显示为 HU。
-- 细节纹理：group 2 是 **4 层 4096² 纹理数组**（R32Uint，GPU 显存约 256 MB），
+- 细节纹理：group 2 是 **4 层 4096² 纹理数组**（整数 R16Uint 约 128 MB，
+  浮点 R32Uint 约 256 MB），
   `update_detail` 在视口停止变化 120 ms 后按 `plan_detail_tiles` 批量并行
   `read_region`（默认最多 4 块；浮点图像 2 块、HighBit 左对齐 1 块以限制内存峰值），
   完成后选空层或 LRU 写入；`set_detail_entries` 把有效矩形/层号写进 uniform，

@@ -132,6 +132,16 @@ namespace voilut
     [[nodiscard]] bool fits_uint8_storage(const ImageMeta &meta,
                                           const ValueScale &scale) noexcept;
 
+    /// @brief 像素值 → 显示灰度系数的映射公式。
+    /// @details 只影响「窗 → 灰度」的映射，不影响自动窗 / ROI 窗的计算。
+    /// @note C++ 侧 `display_ratio` 与 `shaders/image.wgsl` 必须同时支持全部模式。
+    enum class VoiMode
+    {
+        Simplified, ///< 本项目简化公式：`(v - (L - W/2)) / W`（默认，整数域更直观）。
+        Dicom,      ///< DICOM PS3.3 C.11.2.1.2.1 线性公式：下界 `L-0.5-(W-1)/2`，分母 `W-1`。
+        Sigmoid,    ///< DICOM SIGMOID：`1 / (1 + exp(-4 * (v - L) / W))`。
+    };
+
     /// @brief 解码完成的图像。
     struct DecodedImage
     {
@@ -166,6 +176,11 @@ namespace voilut
         /// 模态值单位（DICOM RescaleType，如 "HU"；无则为空）。
         std::string modality_unit;
         bool initial_invert = false;                   ///< 初始是否反色（MONOCHROME1）。
+        VoiMode default_voi = VoiMode::Simplified;    ///< 文件声明的 VOI 映射（DICOM）。
+        /// 文件包含 VOI LUT / Modality LUT Sequence（当前未应用，UI 会提示）。
+        bool has_voi_lut = false;
+        /// 文件包含 Enhanced Multi-frame 的 PerFrameFunctionalGroupsSequence。
+        bool has_per_frame_groups = false;
 
         /// @brief 预览纹理宽（普通图像等于原图宽）。
         [[nodiscard]] uint32_t texture_width() const noexcept
@@ -359,15 +374,6 @@ namespace voilut
     [[nodiscard]] WindowSetting drag_window(WindowSetting &window, double dx, double dy,
                                             double min_width = 1.0,
                                             double max_width = 65535.0) noexcept;
-
-    /// @brief 像素值 → 显示灰度系数的映射公式。
-    /// @details 两种模式只影响「窗 → 灰度」的线性区间与边界，不影响自动窗 / ROI 窗的计算。
-    /// @note C++ 侧 `display_ratio` 与 `shaders/image.wgsl` 必须同时支持两种模式。
-    enum class VoiMode
-    {
-        Simplified, ///< 本项目简化公式：`(v - (L - W/2)) / W`（默认，整数域更直观）。
-        Dicom,      ///< DICOM PS3.3 C.11.2.1.2.1 精确公式：下界 `L-0.5-(W-1)/2`，分母 `W-1`。
-    };
 
     /// @brief 像素值 → 显示灰度系数（0..1）。
     /// @param value 像素值。

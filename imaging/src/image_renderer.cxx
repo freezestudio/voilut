@@ -82,40 +82,57 @@ namespace voilut
             return std::unexpected(pipelines.error());
         }
 
-        // 细节纹理数组：固定 4 层，每层 2048²，R32Uint（uint16 数值或 float 位模式）。
+        // 细节纹理数组：默认按整数 R16Uint 创建（128 MB）；浮点图像首次上传时
+        // 会重建为 R32Uint（256 MB）。
+        if (auto detail = ensure_detail_texture(false); !detail)
         {
-            wgpu::TextureDescriptor desc{
-                .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
-                .dimension = wgpu::TextureDimension::e2D,
-                .size = {.width = kDetailLayerSize,
-                         .height = kDetailLayerSize,
-                         .depthOrArrayLayers = kDetailLayerCount},
-                .format = kFloatImageFormat,
-                .mipLevelCount = 1,
-                .sampleCount = 1,
-            };
-            detail_texture_ = context_.device.CreateTexture(&desc);
-            if (!detail_texture_)
-            {
-                return std::unexpected(std::string("创建细节纹理失败（显存不足或设备丢失）"));
-            }
-            const wgpu::TextureViewDescriptor view_desc{
-                .dimension = wgpu::TextureViewDimension::e2DArray,
-            };
-            const wgpu::BindGroupEntry entry{.binding = 0,
-                                             .textureView = detail_texture_.CreateView(&view_desc)};
-            const wgpu::BindGroupDescriptor bg_desc{
-                .layout = image_pipeline_.GetBindGroupLayout(2),
-                .entryCount = 1,
-                .entries = &entry,
-            };
-            detail_bind_group_ = context_.device.CreateBindGroup(&bg_desc);
-            if (!detail_bind_group_)
-            {
-                return std::unexpected(std::string("创建细节绑定组失败（显存不足或设备丢失）"));
-            }
-            clear_detail();
+            return std::unexpected(detail.error());
         }
+        return {};
+    }
+
+    std::expected<void, std::string> ImageRenderer::ensure_detail_texture(bool is_float)
+    {
+        if (detail_texture_ && detail_is_float_ == is_float)
+        {
+            return {};
+        }
+
+        wgpu::TextureDescriptor desc{
+            .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
+            .dimension = wgpu::TextureDimension::e2D,
+            .size = {.width = kDetailLayerSize,
+                     .height = kDetailLayerSize,
+                     .depthOrArrayLayers = kDetailLayerCount},
+            .format = is_float ? kFloatImageFormat : kImageFormat,
+            .mipLevelCount = 1,
+            .sampleCount = 1,
+        };
+        wgpu::Texture texture = context_.device.CreateTexture(&desc);
+        if (!texture)
+        {
+            return std::unexpected(std::string("创建细节纹理失败（显存不足或设备丢失）"));
+        }
+        const wgpu::TextureViewDescriptor view_desc{
+            .dimension = wgpu::TextureViewDimension::e2DArray,
+        };
+        const wgpu::BindGroupEntry entry{.binding = 0,
+                                         .textureView = texture.CreateView(&view_desc)};
+        const wgpu::BindGroupDescriptor bg_desc{
+            .layout = image_pipeline_.GetBindGroupLayout(2),
+            .entryCount = 1,
+            .entries = &entry,
+        };
+        wgpu::BindGroup bind_group = context_.device.CreateBindGroup(&bg_desc);
+        if (!bind_group)
+        {
+            return std::unexpected(std::string("创建细节绑定组失败（显存不足或设备丢失）"));
+        }
+
+        detail_texture_ = std::move(texture);
+        detail_bind_group_ = std::move(bind_group);
+        detail_is_float_ = is_float;
+        clear_detail();
         return {};
     }
 
@@ -152,6 +169,11 @@ namespace voilut
             return std::unexpected(std::format("纹理尺寸 {}×{} 超过设备上限 {}", prepared.width,
                                                prepared.height,
                                                context_.max_texture_dimension));
+        }
+        // 整数图像用 R16Uint 细节纹理（128 MB），浮点用 R32Uint（256 MB）。
+        if (auto detail = ensure_detail_texture(prepared.type == TextureDataType::F32); !detail)
+        {
+            return std::unexpected(detail.error());
         }
 
         wgpu::TextureFormat format = kImageFormat;
@@ -277,18 +299,9 @@ namespace voilut
         {
             return std::unexpected(std::string("细节像素数据长度不足"));
         }
-        std::vector<uint32_t> packed;
-        try
+        if (auto detail = ensure_detail_texture(false); !detail)
         {
-            packed.resize(static_cast<size_t>(width) * height);
-        }
-        catch (const std::bad_alloc &)
-        {
-            return std::unexpected(std::string("内存不足：无法分配细节纹理缓冲"));
-        }
-        for (size_t i = 0; i < packed.size(); ++i)
-        {
-            packed[i] = pixels[i];
+            return std::unexpected(detail.error());
         }
         const wgpu::TexelCopyTextureInfo destination{
             .texture = detail_texture_,
@@ -296,12 +309,13 @@ namespace voilut
         };
         const wgpu::TexelCopyBufferLayout layout{
             .offset = 0,
-            .bytesPerRow = width * static_cast<uint32_t>(sizeof(uint32_t)),
+            .bytesPerRow = width * static_cast<uint32_t>(sizeof(uint16_t)),
             .rowsPerImage = height,
         };
         const wgpu::Extent3D size{.width = width, .height = height, .depthOrArrayLayers = 1};
-        context_.device.GetQueue().WriteTexture(&destination, packed.data(),
-                                                packed.size() * sizeof(uint32_t), &layout, &size);
+        context_.device.GetQueue().WriteTexture(
+            &destination, pixels.data(),
+            static_cast<size_t>(width) * height * sizeof(uint16_t), &layout, &size);
         return {};
     }
 
@@ -323,6 +337,10 @@ namespace voilut
         if (pixels.size() < static_cast<size_t>(width) * height)
         {
             return std::unexpected(std::string("浮点细节像素数据长度不足"));
+        }
+        if (auto detail = ensure_detail_texture(true); !detail)
+        {
+            return std::unexpected(detail.error());
         }
         const wgpu::TexelCopyTextureInfo destination{
             .texture = detail_texture_,
@@ -379,7 +397,18 @@ namespace voilut
 
     void ImageRenderer::set_voi_mode(VoiMode mode)
     {
-        params_.mode = mode == VoiMode::Dicom ? 1.0f : 0.0f;
+        switch (mode)
+        {
+        case VoiMode::Simplified:
+            params_.mode = 0.0f;
+            break;
+        case VoiMode::Dicom:
+            params_.mode = 1.0f;
+            break;
+        case VoiMode::Sigmoid:
+            params_.mode = 2.0f;
+            break;
+        }
     }
 
     void ImageRenderer::set_invert(bool invert)

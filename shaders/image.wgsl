@@ -177,9 +177,14 @@ fn fs(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
       value = sampleNearest(image_uv, preview_lod);
     }
   }
-  // 窗宽窗位映射：两种公式都必须与 C++ 侧 voilut::display_ratio 完全一致。
+  // 窗宽窗位映射：三种模式都必须与 C++ 侧 voilut::display_ratio 完全一致。
   var mapped: f32;
-  if (params.mode > 0.5) {
+  if (params.mode > 1.5) {
+    // DICOM SIGMOID：1 / (1 + exp(-4 * (v - L) / W))，指数钳制避免溢出。
+    let w = max(params.width, 1e-6);
+    let exponent = clamp(-4.0 * (value - params.level) / w, -60.0, 60.0);
+    mapped = 1.0 / (1.0 + exp(exponent));
+  } else if (params.mode > 0.5) {
     // DICOM PS3.3 C.11.2.1.2.1：下界 L-0.5-(W-1)/2，分母 W-1；W==1 时为阈值。
     if (params.width <= 1.0) {
       mapped = select(0.0, 1.0, value > params.level - 0.5);

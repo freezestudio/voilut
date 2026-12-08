@@ -43,7 +43,7 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest 必须 **16/16** 通过：
+CTest 必须 **20/20** 通过：
 
 - `window_model_test`
 - `texture_prepare_test`（降采样 / 8 位收窄 / mipmap）
@@ -58,6 +58,8 @@ CTest 必须 **16/16** 通过：
 - `dicom_highbit_fixture` / `dicom_highbit_test`（BitsStored=12、HighBit=15 左对齐）
 - `dicom_bigendian_fixture` / `dicom_bigendian_test`（显式 VR 大端）
 - `dicom_highbit_be_fixture` / `dicom_highbit_be_test`（左对齐 + 大端）
+- `dicom_sigmoid_fixture` / `dicom_sigmoid_test`（VOILUTFunction=SIGMOID）
+- `dicom_lut_fixture` / `dicom_lut_test`（VOI LUT / 每帧功能组检测）
 
 ### 1.3 单文件检查
 
@@ -146,8 +148,9 @@ dumpbin /nologo /dependents dist\windower.exe
 | 5.9 | 菜单「视图 → 高分辨率细节」取消勾选 | 细节关闭；重新勾选后缓存区域恢复 |
 | 5.10 | 切换到另一张大图再回来 | 旧缓存清空；新图重新请求细节 |
 
-> 细节纹理数组为 4×4096²（约 256 MB）；若 D3D12 驱动对 `texture_2d_array`
-> 或 4096² 有异常，日志会出现 Dawn validation error。记录完整日志。
+> 细节纹理数组为 4×4096²（整数 R16Uint 约 128 MB / 浮点 R32Uint 约 256 MB）；
+> 若 D3D12 驱动对 `texture_2d_array` 或 4096² 有异常，日志会出现 Dawn validation
+> error。记录完整日志。
 
 ---
 

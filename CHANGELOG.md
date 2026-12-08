@@ -12,6 +12,10 @@
   文档章节增加本更新日志的入口。
 - 细节纹理从 4 层 2048² 提升到 4 层 4096²（GPU 约 256 MB），可覆盖 8K 视口的
   2×2；大视口细节改为批量并行读取，默认最多 4 块（浮点 2、HighBit 左对齐 1）。
+  整数图像按 R16Uint 创建细节纹理（128 MB），浮点才使用 R32Uint（256 MB）。
+- 全量解码多帧切帧改为复制单帧到后台线程生成纹理与直方图，主线程不再做 mipmap；
+  预览路径与全量路径均使用 `target_frame_index` 显示目标帧。
+- Windows 完整构建加入手动触发的 CI job（`workflow_dispatch`）。
 
 ### 修复
 
@@ -21,6 +25,9 @@
   区域读取 / 流式预览回退全量解码，压缩且左对齐时明确报错。
 - 新增 `dicom_highbit_test` / `dicom_bigendian_test` / `dicom_highbit_be_test`，
   覆盖左对齐、显式 VR 大端及两者组合。
+- DICOM `VOILUTFunction=SIGMOID` 已支持（CPU 探针与 WGSL 同步），并按文件默认
+  切换简化 / DICOM 线性 / SIGMOID；`VOI LUT Sequence`、`Modality LUT Sequence`、
+  Enhanced Multi-frame 功能组会检测并在 UI/日志提示当前仅应用线性窗。
 - 负 `RescaleSlope` 的影像显示方向：显示层自动对灰度做一次反转，探针读数与
   界面标注保持同一口径。
 - 重新开启「高分辨率细节」后不再需要移动视口：开关边沿会主动标脏并重新请求。

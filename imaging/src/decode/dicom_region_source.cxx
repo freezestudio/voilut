@@ -245,6 +245,19 @@ namespace voilut
             info.right_shift = right_shift;
             info.name = file_name_of(path);
             info.initial_invert = photometric == "MONOCHROME1";
+            const std::string voi_function = read_string(dataset, gdcm::Tag(0x0028, 0x1056));
+            if (voi_function == "SIGMOID")
+            {
+                info.default_voi = VoiMode::Sigmoid;
+            }
+            else if (voi_function == "LINEAR_EXACT")
+            {
+                info.default_voi = VoiMode::Dicom;
+            }
+            info.has_voi_lut = dataset.FindDataElement(gdcm::Tag(0x0028, 0x3010)) ||
+                               dataset.FindDataElement(gdcm::Tag(0x0028, 0x3000));
+            info.has_per_frame_groups =
+                dataset.FindDataElement(gdcm::Tag(0x5200, 0x9230));
             info.scale = ValueScale{
                 .slope = slope,
                 .intercept = intercept,
@@ -481,6 +494,9 @@ namespace voilut
             preview.padding = info_.padding;
             preview.scale = info_.scale;
             preview.modality_unit = info_.modality_unit;
+            preview.default_voi = info_.default_voi;
+            preview.has_voi_lut = info_.has_voi_lut;
+            preview.has_per_frame_groups = info_.has_per_frame_groups;
             preview.stored_frame = frame;
 
             // 小图且总字节在内存预算内直接全量解码；大图或大堆栈走按块区域读取 +

@@ -455,6 +455,7 @@ namespace voilut::app
         // 新图完成后，之前发出的帧预览请求全部失效。
         ++state->image_generation;
         state->has_pending_frame = false;
+        state->has_pending_direct_frame = false;
 
         *state->image = std::move(image);
         state->current_path = path;
@@ -477,12 +478,10 @@ namespace voilut::app
         state->renderer->clear_detail();
 
         const voilut::ImageMeta &meta = state->image->meta;
-        // DICOM 精确 VOI 只对整数像素有意义（W-1 分母/阈值）；浮点图像回到简化公式。
-        if (meta.is_float && state->voi_mode == voilut::VoiMode::Dicom)
-        {
-            state->voi_mode = voilut::VoiMode::Simplified;
-            state->renderer->set_voi_mode(state->voi_mode);
-        }
+        // 文件声明了 SIGMOID / LINEAR_EXACT 时按其默认映射；浮点图像只支持简化公式。
+        state->voi_mode = meta.is_float ? voilut::VoiMode::Simplified
+                                        : state->image->default_voi;
+        state->renderer->set_voi_mode(state->voi_mode);
         state->level_min = meta.min_value - meta.value_range * 0.05;
         state->level_max = meta.max_value + meta.value_range * 0.05;
         set_width_limits(state, meta);
@@ -543,6 +542,14 @@ namespace voilut::app
             std::println("模态值（{}）：{:.6g} ~ {:.6g}", state->image->modality_unit,
                          state->image->scale.to_modality(meta.min_value),
                          state->image->scale.to_modality(meta.max_value));
+        }
+        if (state->image->has_voi_lut)
+        {
+            std::println("警告: 文件含 VOI/Modality LUT Sequence，当前仅应用线性窗映射");
+        }
+        if (state->image->has_per_frame_groups)
+        {
+            std::println("警告: Enhanced Multi-frame 每帧功能组尚未逐帧应用，使用首帧/线性窗");
         }
         if (meta.frame_count > 1)
         {
@@ -641,6 +648,123 @@ namespace voilut::app
                 report_error(state, std::string("无法启动帧预览：未知异常"));
             }
         }
+
+        /// @brief 全量解码切帧：复制单帧到后台线程，生成纹理与直方图。
+        void start_direct_frame(AppState *state, uint32_t frame)
+        {
+            if (state->image == nullptr)
+            {
+                return;
+            }
+            voilut::DecodedImage copy;
+            copy.name = state->image->name;
+            copy.meta = state->image->meta;
+            copy.meta.frame_count = 1;
+            copy.pixel_type = state->image->pixel_type;
+            copy.scale = state->image->scale;
+            copy.padding = state->image->padding;
+            copy.default_window = state->image->default_window;
+            copy.window_presets = state->image->window_presets;
+            copy.modality_unit = state->image->modality_unit;
+            copy.initial_invert = state->image->initial_invert;
+            copy.default_voi = state->image->default_voi;
+            copy.has_voi_lut = state->image->has_voi_lut;
+            copy.has_per_frame_groups = state->image->has_per_frame_groups;
+            try
+            {
+                if (copy.pixel_type == voilut::DecodedImage::PixelType::Float32)
+                {
+                    const auto pixels = state->image->frame_floats(frame);
+                    if (pixels.empty())
+                    {
+                        report_error(state, "切帧失败：浮点帧数据不可用");
+                        return;
+                    }
+                    copy.float_pixels.assign(pixels.begin(), pixels.end());
+                }
+                else
+                {
+                    const auto pixels = state->image->frame_pixels(frame);
+                    if (pixels.empty())
+                    {
+                        report_error(state, "切帧失败：帧数据不可用");
+                        return;
+                    }
+                    copy.pixels.assign(pixels.begin(), pixels.end());
+                }
+            }
+            catch (const std::bad_alloc &)
+            {
+                report_error(state, "切帧失败：内存不足，无法复制帧数据");
+                return;
+            }
+
+            state->direct_frame_loading = true;
+            state->direct_frame_request = frame;
+            state->direct_frame_generation = state->image_generation;
+            const uint32_t max_texture_dimension =
+                state->context != nullptr ? state->context->max_texture_dimension : 8192;
+            GLFWwindow *window = state->window;
+            try
+            {
+                state->direct_frame_future = std::async(
+                    std::launch::async,
+                    [image = std::move(copy), max_texture_dimension, window]() mutable {
+                        std::expected<PreparedFrameResult, std::string> result;
+                        try
+                        {
+                            const voilut::ImageStats stats =
+                                image.pixel_type == voilut::DecodedImage::PixelType::Float32
+                                    ? voilut::compute_stats_float(image.float_pixels)
+                                    : voilut::compute_stats(image.pixels, image.padding);
+                            image.meta.min_value = stats.min_value;
+                            image.meta.max_value = stats.max_value;
+                            image.meta.p1 = stats.p1;
+                            image.meta.p99 = stats.p99;
+                            image.meta.value_range = stats.value_range;
+                            voilut::Histogram histogram = compute_frame_histogram(image, 0);
+                            auto prepared = voilut::prepare_decoded_image(
+                                image, 0, max_texture_dimension);
+                            if (!prepared)
+                            {
+                                result = std::unexpected(prepared.error());
+                            }
+                            else
+                            {
+                                result = PreparedFrameResult{
+                                    .prepared = std::move(*prepared),
+                                    .histogram = std::move(histogram),
+                                    .stats = stats,
+                                };
+                            }
+                        }
+                        catch (const std::exception &error)
+                        {
+                            result = std::unexpected(
+                                std::format("切帧预处理失败：{}", error.what()));
+                        }
+                        catch (...)
+                        {
+                            result = std::unexpected(std::string("切帧预处理失败：未知异常"));
+                        }
+                        if (window != nullptr)
+                        {
+                            glfwPostEmptyEvent();
+                        }
+                        return result;
+                    });
+            }
+            catch (const std::exception &error)
+            {
+                state->direct_frame_loading = false;
+                report_error(state, std::format("无法启动切帧：{}", error.what()));
+            }
+            catch (...)
+            {
+                state->direct_frame_loading = false;
+                report_error(state, std::string("无法启动切帧：未知异常"));
+            }
+        }
     } // namespace
 
     /// @brief 切换多页 / 多帧文件的当前帧（保持窗值，重算该帧统计与直方图）。
@@ -674,46 +798,14 @@ namespace voilut::app
             return;
         }
 
-        if (auto uploaded = upload_frame(*state->renderer, *state->image, frame); !uploaded)
+        // 全量解码：把单帧复制到后台线程生成纹理与直方图，避免主线程做 mipmap。
+        if (state->direct_frame_loading)
         {
-            report_error(state, uploaded.error());
+            state->pending_direct_frame = frame;
+            state->has_pending_direct_frame = true;
             return;
         }
-        state->frame_index = frame;
-
-        // 帧统计用于直方图与滑块范围；窗值保持不变（z-stack / 时间序列对比时需要一致）。
-        const voilut::ImageStats stats = frame_stats(*state->image, frame, state->image->padding);
-        voilut::ImageMeta &meta = state->image->meta;
-        meta.min_value = stats.min_value;
-        meta.max_value = stats.max_value;
-        meta.p1 = stats.p1;
-        meta.p99 = stats.p99;
-        meta.value_range = stats.value_range;
-        state->level_min = stats.min_value - stats.value_range * 0.05;
-        state->level_max = stats.max_value + stats.value_range * 0.05;
-        // 切帧保持用户窗值（AGENTS 约定）：即使新帧值域不包含当前窗位，
-        // 也不要让 apply_window 把它夹回去；仅把滑块范围扩到覆盖当前窗位。
-        state->level_min = std::min(state->level_min, state->window_setting.level);
-        state->level_max = std::max(state->level_max, state->window_setting.level);
-        set_width_limits(state, meta);
-        ensure_window_limits(state, state->window_setting);
-        state->histogram = frame_histogram(*state->image, frame, stats.min_value,
-                                           std::max(stats.max_value, stats.min_value + 1.0),
-                                           state->image->padding);
-
-        apply_window(state);
-        update_window_title(state);
-        if (meta.is_float)
-        {
-            std::println("当前帧 {}/{}（值域 {:.6g} ~ {:.6g}）", frame + 1, count,
-                         stats.min_value, stats.max_value);
-        }
-        else
-        {
-            std::println("当前帧 {}/{}（值域 {} ~ {}）", frame + 1, count,
-                         static_cast<long long>(stats.min_value),
-                         static_cast<long long>(stats.max_value));
-        }
+        start_direct_frame(state, frame);
     }
 
     /// @brief 应用后台完成的帧预览（主循环每帧调用）。
@@ -818,6 +910,101 @@ namespace voilut::app
             const uint32_t next = state->pending_frame;
             state->has_pending_frame = false;
             start_frame_load(state, next);
+        }
+        glfwPostEmptyEvent();
+    }
+
+    /// @brief 应用全量解码切帧的后台预处理（主循环每帧调用）。
+    void poll_direct_frame(AppState *state)
+    {
+        if (!state->direct_frame_loading || !state->direct_frame_future.valid())
+        {
+            return;
+        }
+        if (state->direct_frame_future.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::ready)
+        {
+            return;
+        }
+        std::expected<PreparedFrameResult, std::string> result;
+        try
+        {
+            result = state->direct_frame_future.get();
+        }
+        catch (const std::exception &error)
+        {
+            result = std::unexpected(std::format("切帧预处理失败：{}", error.what()));
+        }
+        catch (...)
+        {
+            result = std::unexpected(std::string("切帧预处理失败：未知异常"));
+        }
+        state->direct_frame_loading = false;
+
+        const uint32_t frame = state->direct_frame_request;
+        const bool current = state->image != nullptr && !state->loading &&
+                             state->direct_frame_generation == state->image_generation;
+        if (result && current)
+        {
+            PreparedFrameResult prepared = std::move(*result);
+            if (auto uploaded = state->renderer->upload_prepared(prepared.prepared); !uploaded)
+            {
+                report_error(state, uploaded.error());
+            }
+            else
+            {
+                state->frame_index = frame;
+                voilut::ImageMeta &meta = state->image->meta;
+                meta.min_value = prepared.stats.min_value;
+                meta.max_value = prepared.stats.max_value;
+                meta.p1 = prepared.stats.p1;
+                meta.p99 = prepared.stats.p99;
+                meta.value_range = prepared.stats.value_range;
+                state->level_min = meta.min_value - meta.value_range * 0.05;
+                state->level_max = meta.max_value + meta.value_range * 0.05;
+                state->level_min = std::min(state->level_min, state->window_setting.level);
+                state->level_max = std::max(state->level_max, state->window_setting.level);
+                set_width_limits(state, meta);
+                ensure_window_limits(state, state->window_setting);
+                state->histogram = std::move(prepared.histogram);
+                apply_window(state);
+
+                ++state->detail_generation;
+                state->detail_loaded = {};
+                state->detail_loaded_frame = 0;
+                state->detail_request = {};
+                state->detail_cache.clear();
+                for (auto &pixels : state->detail_pixels_u16)
+                {
+                    pixels.clear();
+                }
+                for (auto &pixels : state->detail_pixels_f32)
+                {
+                    pixels.clear();
+                }
+                state->detail_clock = 0;
+                state->renderer->clear_detail();
+                state->detail_last_viewport = state->viewport;
+                state->detail_last_orientation = state->orientation;
+                state->detail_last_frame = frame;
+                state->detail_dirty = true;
+                state->detail_changed_at = std::chrono::steady_clock::now();
+
+                update_window_title(state);
+                std::println("当前帧 {}/{}（后台预处理，值域 {:.6g} ~ {:.6g}）", frame + 1,
+                             meta.frame_count, meta.min_value, meta.max_value);
+            }
+        }
+        else if (!result && current)
+        {
+            report_error(state, result.error());
+        }
+
+        if (state->has_pending_direct_frame)
+        {
+            const uint32_t next = state->pending_direct_frame;
+            state->has_pending_direct_frame = false;
+            start_direct_frame(state, next);
         }
         glfwPostEmptyEvent();
     }

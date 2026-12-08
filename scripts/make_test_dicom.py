@@ -44,7 +44,8 @@ def ds(text: str) -> bytes:
 
 def write_dicom(path: str, width: int, height: int, frames: int = 1,
                 bits_stored: int = 16, high_bit: int | None = None,
-                big_endian: bool = False) -> None:
+                big_endian: bool = False, voi_function: str | None = None,
+                voi_lut: bool = False, per_frame_groups: bool = False) -> None:
     frames = max(1, frames)
     if high_bit is None:
         high_bit = bits_stored - 1
@@ -87,6 +88,12 @@ def write_dicom(path: str, width: int, height: int, frames: int = 1,
     dataset += de(0x0028, 0x1052, b"DS", ds("-1024"))
     dataset += de(0x0028, 0x1053, b"DS", ds("1"))
     dataset += de(0x0028, 0x1054, b"CS", cs("HU"))
+    if voi_function:
+        dataset += de(0x0028, 0x1056, b"CS", cs(voi_function))
+    if voi_lut:
+        dataset += de(0x0028, 0x3010, b"SQ", b"")
+    if per_frame_groups:
+        dataset += de(0x5200, 0x9230, b"SQ", b"")
 
     # 每帧相同的水平渐变；当 HighBit 高于 BitsStored-1 时左对齐存储。
     pixels = bytearray()
@@ -106,7 +113,8 @@ def main() -> int:
     args = sys.argv[1:]
     if len(args) < 3:
         print("用法: python scripts/make_test_dicom.py <输出.dcm> <宽> <高> [帧数] "
-              "[--bits-stored N] [--high-bit N] [--big-endian]", file=sys.stderr)
+              "[--bits-stored N] [--high-bit N] [--big-endian] [--voi-function NAME]",
+              file=sys.stderr)
         return 2
     path = args[0]
     width = int(args[1])
@@ -115,6 +123,9 @@ def main() -> int:
     bits_stored = 16
     high_bit = None
     big_endian = False
+    voi_function = None
+    voi_lut = False
+    per_frame_groups = False
     index = 3
     if index < len(args) and not args[index].startswith("--"):
         frames = int(args[index])
@@ -128,6 +139,15 @@ def main() -> int:
             index += 2
         elif args[index] == "--big-endian":
             big_endian = True
+            index += 1
+        elif args[index] == "--voi-function" and index + 1 < len(args):
+            voi_function = args[index + 1]
+            index += 2
+        elif args[index] == "--voi-lut":
+            voi_lut = True
+            index += 1
+        elif args[index] == "--per-frame-groups":
+            per_frame_groups = True
             index += 1
         else:
             print(f"未知参数：{args[index]}", file=sys.stderr)
@@ -143,10 +163,16 @@ def main() -> int:
     if high_bit < bits_stored - 1 or high_bit > 15:
         print("HighBit 必须 >= BitsStored-1 且 <= 15", file=sys.stderr)
         return 2
-    write_dicom(path, width, height, frames, bits_stored, high_bit, big_endian)
+    write_dicom(path, width, height, frames, bits_stored, high_bit, big_endian,
+                voi_function, voi_lut, per_frame_groups)
     mode = "big-endian" if big_endian else "little-endian"
+    extra = f", VOI={voi_function}" if voi_function else ""
+    if voi_lut:
+        extra += ", VOILUT"
+    if per_frame_groups:
+        extra += ", PerFrameGroups"
     print(f"{path}: {width}x{height}x{frames}, {bits_stored}bit(HighBit={high_bit}), "
-          f"{mode} ({width * height * frames * 2} 字节像素)")
+          f"{mode}{extra} ({width * height * frames * 2} 字节像素)")
     return 0
 
 

@@ -147,6 +147,18 @@ int main()
           "DICOM：W=1 阈值以下 → 0");
     check(near(display_ratio(100.0, unit_width, false, VoiMode::Dicom), 1.0),
           "DICOM：W=1 阈值以上 → 1");
+    // DICOM SIGMOID：中心 0.5，v = L + W/2 时 x=0.5 → 1/(1+exp(-2))。
+    check(near(display_ratio(100.0, sample, false, VoiMode::Sigmoid), 0.5),
+          "SIGMOID：中心 → 0.5");
+    const double sigmoid_hi = display_ratio(150.0, sample, false, VoiMode::Sigmoid);
+    check(near(sigmoid_hi, 1.0 / (1.0 + std::exp(-2.0)), 1e-9),
+          "SIGMOID：L+W/2 的值正确");
+    check(near(display_ratio(150.0, sample, true, VoiMode::Sigmoid),
+               1.0 - sigmoid_hi, 1e-9),
+          "SIGMOID：反色取补");
+    check(display_ratio(151.0, sample, false, VoiMode::Sigmoid) >
+              display_ratio(149.0, sample, false, VoiMode::Sigmoid),
+          "SIGMOID：单调递增");
 
     // ---------------- 6) 浮点图像（统计 / 窗宽相对下限） ----------------
     std::printf("6) 浮点图像\n");

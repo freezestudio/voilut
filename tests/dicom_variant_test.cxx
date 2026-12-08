@@ -32,6 +32,8 @@ int main(int argc, char **argv)
     const std::string path = argv[1];
     const unsigned expected_bits = static_cast<unsigned>(std::stoul(argv[2]));
     const unsigned expected_first = static_cast<unsigned>(std::stoul(argv[3]));
+    const int expected_voi = argc >= 5 ? std::stoi(argv[4]) : -1;
+    const int expected_flags = argc >= 6 ? std::stoi(argv[5]) : -1;
 
     std::printf("1) 全量解码\n");
     auto image = voilut::decode_dicom(path);
@@ -44,6 +46,17 @@ int main(int argc, char **argv)
     check(image->meta.width == 32 && image->meta.height == 32, "尺寸 32x32");
     check(image->meta.frame_count == 1, "单帧");
     check(image->meta.bits_per_sample == expected_bits, "BitsStored 正确");
+    if (expected_voi >= 0)
+    {
+        check(static_cast<int>(image->default_voi) == expected_voi,
+              "VOI 映射与 VOILUTFunction 一致");
+    }
+    if (expected_flags >= 0)
+    {
+        check(image->has_voi_lut == ((expected_flags & 1) != 0), "VOI LUT 标记正确");
+        check(image->has_per_frame_groups == ((expected_flags & 2) != 0),
+              "每帧功能组标记正确");
+    }
     const auto pixels = image->frame_pixels(0);
     check(!pixels.empty(), "像素数据非空");
     if (!pixels.empty())
@@ -66,6 +79,18 @@ int main(int argc, char **argv)
         return 1;
     }
     check((*source)->info().bits_per_sample == expected_bits, "区域源 BitsStored 正确");
+    if (expected_voi >= 0)
+    {
+        check(static_cast<int>((*source)->info().default_voi) == expected_voi,
+              "区域源 VOI 映射一致");
+    }
+    if (expected_flags >= 0)
+    {
+        check((*source)->info().has_voi_lut == ((expected_flags & 1) != 0),
+              "区域源 VOI LUT 标记正确");
+        check((*source)->info().has_per_frame_groups == ((expected_flags & 2) != 0),
+              "区域源每帧功能组标记正确");
+    }
     auto region = (*source)->read_region(0, 0, 8, 4, 0);
     check(region.has_value(), "read_region 成功");
     if (region && !region->u16.empty())
@@ -84,6 +109,11 @@ int main(int argc, char **argv)
     if (full_preview && !full_preview->pixels.empty())
     {
         check(full_preview->pixels.front() == expected_first, "小图预览首像素已还原");
+        if (expected_voi >= 0)
+        {
+            check(static_cast<int>(full_preview->default_voi) == expected_voi,
+                  "预览保留 VOI 映射");
+        }
     }
 
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);

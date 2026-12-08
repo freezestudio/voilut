@@ -354,6 +354,19 @@ namespace voilut
             {
                 result.modality_unit = "HU";
             }
+            const std::string voi_function = read_string(dataset, gdcm::Tag(0x0028, 0x1056));
+            if (voi_function == "SIGMOID")
+            {
+                result.default_voi = VoiMode::Sigmoid;
+            }
+            else if (voi_function == "LINEAR_EXACT")
+            {
+                result.default_voi = VoiMode::Dicom;
+            }
+            result.has_voi_lut = dataset.FindDataElement(gdcm::Tag(0x0028, 0x3010)) ||
+                                 dataset.FindDataElement(gdcm::Tag(0x0028, 0x3000));
+            result.has_per_frame_groups =
+                dataset.FindDataElement(gdcm::Tag(0x5200, 0x9230));
             result.initial_invert = monochrome1;
             return result;
         }

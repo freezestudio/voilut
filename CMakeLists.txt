@@ -577,6 +577,27 @@ if(BUILD_TESTING)
                          FIXTURES_SETUP dicom_highbit_be_fixture)
     set_tests_properties(dicom_highbit_be_test PROPERTIES
                          FIXTURES_REQUIRED dicom_highbit_be_fixture)
+
+    add_test(NAME dicom_sigmoid_test COMMAND dicom_variant_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_sigmoid_fixture.dcm" 16 1000 2)
+    add_test(NAME dicom_sigmoid_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_sigmoid_fixture.dcm"
+                     32 32 1 --voi-function SIGMOID)
+    set_tests_properties(dicom_sigmoid_fixture PROPERTIES FIXTURES_SETUP dicom_sigmoid_fixture)
+    set_tests_properties(dicom_sigmoid_test PROPERTIES
+                         FIXTURES_REQUIRED dicom_sigmoid_fixture)
+
+    add_test(NAME dicom_lut_test COMMAND dicom_variant_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_lut_fixture.dcm" 16 1000 0 3)
+    add_test(NAME dicom_lut_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_lut_fixture.dcm"
+                     32 32 1 --voi-lut --per-frame-groups)
+    set_tests_properties(dicom_lut_fixture PROPERTIES FIXTURES_SETUP dicom_lut_fixture)
+    set_tests_properties(dicom_lut_test PROPERTIES FIXTURES_REQUIRED dicom_lut_fixture)
   else()
     message(STATUS "未找到 Python3，跳过 DICOM fixture 相关测试")
   endif()

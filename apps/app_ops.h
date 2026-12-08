@@ -46,6 +46,8 @@ namespace voilut::app
     void set_frame(AppState *state, uint32_t frame);
     /// @brief 主循环每帧调用：应用已完成的后台帧预览。
     void poll_frame(AppState *state);
+    /// @brief 主循环每帧调用：应用全量解码切帧的后台预处理。
+    void poll_direct_frame(AppState *state);
     void update_hover(AppState *state);
     void update_detail(AppState *state);
 } // namespace voilut::app

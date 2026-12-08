@@ -48,3 +48,37 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure
+
+  windows:
+    name: windows full build (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VCPKG_ROOT: C:\vcpkg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache third_party
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-full-${{ runner.os }}-${{ hashFiles('scripts/install_dawn.sh', 'scripts/install_imgui.sh') }}
+
+      - name: Install vcpkg dependencies
+        run: vcpkg install tiff gdcm --triplet x64-windows
+
+      - name: Fetch Dawn / ImGui
+        shell: bash
+        run: |
+          bash scripts/install_dawn.sh
+          bash scripts/install_imgui.sh
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure

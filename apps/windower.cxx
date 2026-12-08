@@ -255,7 +255,7 @@ int main(int argc, char **argv)
                     glfwPollEvents();
                 }
                 else if (state.detail_dirty || state.loading || state.detail_inflight ||
-                         state.frame_loading)
+                         state.frame_loading || state.direct_frame_loading)
                 {
                     // 细节请求有 120 ms 防抖；后台解码/读区域完成时会 post 事件，
                     // 但事件可能早于 future 就绪被消费。用超时兜底，避免按需渲染
@@ -306,6 +306,7 @@ int main(int argc, char **argv)
                 ImGui_ImplGlfw_NewFrame();
                 poll_load(&state);
                 poll_frame(&state);
+                poll_direct_frame(&state);
                 update_detail(&state);
                 ImGui::NewFrame();
                 draw_menu_bar(&state);

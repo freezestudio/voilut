@@ -38,6 +38,9 @@ namespace voilut
         uint32_t bits_allocated = 0;  ///< 存储位数（8 / 16 / 32），用于计算每像素字节数。
         uint32_t right_shift = 0;     ///< HighBit 左对齐时需要右移的位数（DICOM）。
         bool initial_invert = false;  ///< MINISWHITE / MONOCHROME1。
+        VoiMode default_voi = VoiMode::Simplified; ///< 文件声明的 VOI 映射（DICOM）。
+        bool has_voi_lut = false;         ///< 含 VOI LUT / Modality LUT Sequence（未应用）。
+        bool has_per_frame_groups = false; ///< 含 Enhanced Multi-frame 功能组。
         ValueScale scale;              ///< 存储域 ↔ 模态值。
         ValueExclusion padding;        ///< 需要排除的填充值。
         std::optional<WindowSetting> default_window; ///< 文件自带默认窗。

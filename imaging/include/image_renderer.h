@@ -170,6 +170,8 @@ namespace voilut
     private:
         [[nodiscard]] std::expected<void, std::string>
         create_pipelines(std::string_view image_wgsl);
+        /// @brief 确保细节纹理数组与当前图像类型匹配（整数 R16Uint / 浮点 R32Uint）。
+        [[nodiscard]] std::expected<void, std::string> ensure_detail_texture(bool is_float);
         void update_quad();
 
         Context &context_; ///< WebGPU 环境引用。
@@ -183,6 +185,7 @@ namespace voilut
         wgpu::BindGroup image_bind_group_;    ///< group 1 绑定。
         wgpu::Texture detail_texture_;        ///< 细节纹理数组（kDetailLayerCount 层）。
         wgpu::BindGroup detail_bind_group_;   ///< group 2 绑定。
+        bool detail_is_float_ = false;        ///< 当前细节纹理是否为 R32Uint（浮点位模式）。
 
         uint32_t image_width_ = 0;  ///< 图像宽（逻辑尺寸，可能大于纹理）。
         uint32_t image_height_ = 0; ///< 图像高（逻辑尺寸）。

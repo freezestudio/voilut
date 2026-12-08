@@ -208,14 +208,27 @@ namespace voilut::app
             item_tooltip("放大时使用双线性插值");
 
             ImGui::BeginDisabled(state->image != nullptr && state->image->meta.is_float);
-            if (menu_item("DICOM 精确 VOI", nullptr, state->voi_mode == voilut::VoiMode::Dicom))
+            if (menu_item("简化 VOI", nullptr,
+                          state->voi_mode == voilut::VoiMode::Simplified))
             {
-                state->voi_mode = state->voi_mode == voilut::VoiMode::Dicom
-                                      ? voilut::VoiMode::Simplified
-                                      : voilut::VoiMode::Dicom;
+                state->voi_mode = voilut::VoiMode::Simplified;
                 state->renderer->set_voi_mode(state->voi_mode);
             }
-            item_tooltip("切换窗值→灰度公式：简化（W 分母）/ DICOM 精确（W-1 分母，C.11.2.1.2.1）");
+            item_tooltip("简化公式：把 [L-W/2, L+W/2] 线性映射到 0..1");
+            if (menu_item("DICOM 线性 (W-1)", nullptr,
+                          state->voi_mode == voilut::VoiMode::Dicom))
+            {
+                state->voi_mode = voilut::VoiMode::Dicom;
+                state->renderer->set_voi_mode(state->voi_mode);
+            }
+            item_tooltip("DICOM PS3.3 C.11.2.1.2.1 线性公式（W-1 分母）");
+            if (menu_item("DICOM SIGMOID", nullptr,
+                          state->voi_mode == voilut::VoiMode::Sigmoid))
+            {
+                state->voi_mode = voilut::VoiMode::Sigmoid;
+                state->renderer->set_voi_mode(state->voi_mode);
+            }
+            item_tooltip("DICOM SIGMOID：1/(1+exp(-4*(v-L)/W))");
             ImGui::EndDisabled();
 
             if (menu_item("记住窗值", nullptr, state->remember_window))
@@ -498,6 +511,14 @@ namespace voilut::app
         if (state->image->scale.flips_display())
         {
             ImGui::TextDisabled("负 RescaleSlope：显示灰度已自动反转");
+        }
+        if (state->image->has_voi_lut)
+        {
+            ImGui::TextDisabled("文件含 VOI/Modality LUT Sequence（当前仅应用线性窗）");
+        }
+        if (state->image->has_per_frame_groups)
+        {
+            ImGui::TextDisabled("Enhanced Multi-frame 每帧功能组，当前按首帧/线性窗处理");
         }
         if (state->renderer->preview_scale() > 1)
         {
@@ -863,8 +884,11 @@ namespace voilut::app
             loading_text = "正在加载…";
             loading_label = loading_text.c_str();
         }
-        else if (state->frame_loading && state->image != nullptr &&
-                 state->frame_request_generation == state->image_generation)
+        else if (state->image != nullptr &&
+                 ((state->frame_loading &&
+                   state->frame_request_generation == state->image_generation) ||
+                  (state->direct_frame_loading &&
+                   state->direct_frame_generation == state->image_generation)))
         {
             loading_text = std::format("正在加载帧 {}/{}…", target_frame_index(*state) + 1,
                                        state->image->meta.frame_count);

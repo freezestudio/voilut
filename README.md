@@ -34,7 +34,8 @@ voilut 把这一流程拆成可复用的库：解码 → 统计 → 定窗 → G
 - **DICOM 模态值**：Rescale Slope/Intercept 贯通窗位/窗宽、探针与 ROI 记录
   （CT 显示 HU）；多组 WindowCenter/WindowWidth 可直接切换
 - **后台解码**：解码在后台线程完成，加载大图时界面不冻结，完成后自动显示
-- **VOI 公式可选**：默认简化公式；菜单可切换 DICOM PS3.3 精确公式（`W-1` 分母）
+- **VOI 公式可选**：简化公式、DICOM PS3.3 线性精确公式（`W-1` 分母）与
+  DICOM SIGMOID；DICOM 文件声明的 `VOILUTFunction` 会自动作为默认映射
 - **自动定窗**：65536 桶直方图一次遍历得到 min/max 与 p1/p99，
   默认窗取 `(p1+p99)/2 ± (p99-p1)/2`
 - **ROI（感兴趣区域）实时窗**：左键拖动框选区域，按框内统计重新定窗（实时跟随拖动）
@@ -220,8 +221,10 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 `
 菜单栏「视图」可以分别显示或隐藏「窗宽窗位」和「操作记录」面板；
 「显示全部面板」/「隐藏全部面板」可一键切换。
 
-菜单栏「图像 → DICOM 精确 VOI」可在两种映射公式之间切换：
-默认的简化公式，或 DICOM PS3.3 C.11.2.1.2.1 的线性 VOI LUT 公式。
+菜单栏「图像」可在三种映射公式之间切换：默认的简化公式、DICOM PS3.3
+C.11.2.1.2.1 的线性 VOI LUT 公式，以及 DICOM SIGMOID。DICOM 文件声明的
+`VOILUTFunction` 会作为打开时的默认值；`VOI LUT Sequence` / Enhanced Multi-frame
+功能组当前会检测并在界面提示「仅应用线性窗」。
 
 ---
 
