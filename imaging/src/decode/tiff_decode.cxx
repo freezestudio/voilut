@@ -247,6 +247,11 @@ namespace voilut
         {
             return std::unexpected("暂不支持有符号 / 复数像素的 TIFF");
         }
+        if (photometric != PHOTOMETRIC_MINISBLACK && photometric != PHOTOMETRIC_MINISWHITE)
+        {
+            return std::unexpected(std::format(
+                "仅支持 MINISBLACK / MINISWHITE 光度解释的 TIFF，当前为 {}", photometric));
+        }
         const bool is_float = sample_format == SAMPLEFORMAT_IEEEFP;
         if (samples_per_pixel != 1)
         {

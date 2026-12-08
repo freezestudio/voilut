@@ -326,6 +326,37 @@ int main()
         }
     }
 
+    // ---------------- 7) 不支持的 TIFF 光度解释 ----------------
+    {
+        std::printf("7) 调色板 TIFF 拒绝\n");
+        const uint32_t w = 4;
+        const uint32_t h = 2;
+        const auto path = g_dir / "palette.tif";
+        TIFF *tif = open_writer(path, true);
+        check(tif != nullptr, "创建 fixture");
+        if (tif)
+        {
+            set_common_fields(tif, w, h, 8, PHOTOMETRIC_PALETTE);
+            std::vector<uint16_t> red(256);
+            std::vector<uint16_t> green(256);
+            std::vector<uint16_t> blue(256);
+            for (size_t i = 0; i < 256; ++i)
+            {
+                red[i] = static_cast<uint16_t>(i * 257);
+                green[i] = static_cast<uint16_t>(i * 257);
+                blue[i] = static_cast<uint16_t>(i * 257);
+            }
+            TIFFSetField(tif, TIFFTAG_COLORMAP, red.data(), green.data(), blue.data());
+            const std::vector<uint16_t> indices(static_cast<size_t>(w) * h, 0);
+            check(write_scanline_8(tif, w, h, indices), "写调色板索引");
+            TIFFClose(tif);
+        }
+        auto result = voilut::decode_tiff(to_utf8(path));
+        check(!result.has_value(), "调色板 TIFF 不被当作灰度解码");
+        check(result.has_value() || result.error().find("光度解释") != std::string::npos,
+              "错误信息说明光度解释不支持");
+    }
+
     std::filesystem::remove_all(g_dir, ec);
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;
