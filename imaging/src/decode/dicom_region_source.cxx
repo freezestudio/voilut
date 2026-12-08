@@ -286,6 +286,9 @@ namespace voilut
             [[nodiscard]] std::expected<DecodedImage, std::string>
             preview(uint32_t max_dimension) override;
 
+            [[nodiscard]] std::expected<DecodedImage, std::string>
+            preview_frame(uint32_t max_dimension, uint32_t frame) override;
+
             [[nodiscard]] std::expected<PixelRegion, std::string>
             read_region(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                         uint32_t frame) override;
@@ -384,8 +387,14 @@ namespace voilut
             return result;
         }
 
-        std::expected<DecodedImage, std::string> DicomRegionSource::preview(uint32_t max_dimension)
+        std::expected<DecodedImage, std::string>
+        DicomRegionSource::preview_frame(uint32_t max_dimension, uint32_t frame)
         {
+            if (frame >= info_.frame_count)
+            {
+                return std::unexpected(
+                    std::format("帧序号越界：{}（共 {} 帧）", frame, info_.frame_count));
+            }
             max_dimension = std::max(1u, max_dimension);
             const uint32_t width = info_.width;
             const uint32_t height = info_.height;
@@ -399,6 +408,7 @@ namespace voilut
             preview.padding = info_.padding;
             preview.scale = info_.scale;
             preview.modality_unit = info_.modality_unit;
+            preview.stored_frame = frame;
 
             // 小图且总字节在内存预算内直接全量解码；大图或大堆栈走按块区域读取 +
             // 流式降采样。这里必须同时判断总字节：512×512×3000 帧的堆栈单帧很小，
@@ -414,20 +424,27 @@ namespace voilut
                     return std::unexpected(full.error());
                 }
                 const auto &source = *full;
-                preview.pixels.assign(source.frame_pixels(0).begin(),
-                                      source.frame_pixels(0).end());
+                const auto frame_pixels = source.frame_pixels(frame);
+                if (frame_pixels.empty())
+                {
+                    return std::unexpected(
+                        std::format("帧 {} 未加载（内存上限内已加载 {} 帧）", frame,
+                                    source.meta.frame_count));
+                }
+                preview.pixels.assign(frame_pixels.begin(), frame_pixels.end());
+                const ImageStats stats = compute_stats(preview.pixels, info_.padding);
                 preview.meta = {
                     .width = source.meta.width,
                     .height = source.meta.height,
                     .bits_per_sample = info_.bits_per_sample,
                     .samples_per_pixel = 1,
-                    .frame_count = 1,
+                    .frame_count = info_.frame_count,
                     .is_float = false,
-                    .min_value = source.meta.min_value,
-                    .max_value = source.meta.max_value,
-                    .p1 = source.meta.p1,
-                    .p99 = source.meta.p99,
-                    .value_range = source.meta.value_range,
+                    .min_value = stats.min_value,
+                    .max_value = stats.max_value,
+                    .p1 = stats.p1,
+                    .p99 = stats.p99,
+                    .value_range = stats.value_range,
                 };
                 return preview;
             }
@@ -496,7 +513,7 @@ namespace voilut
                     const uint32_t cw = std::min(chunk_width, width - cx);
                     const uint32_t ch = std::min(chunk_height, height - cy);
                     gdcm::BoxRegion region;
-                    region.SetDomain(cx, cx + cw - 1, cy, cy + ch - 1, 0, 0);
+                    region.SetDomain(cx, cx + cw - 1, cy, cy + ch - 1, frame, frame);
                     reader.SetRegion(region);
                     const size_t length = reader.ComputeBufferLength();
                     if (length < static_cast<size_t>(cw) * ch * bytes_per_pixel)
@@ -602,7 +619,7 @@ namespace voilut
                 .height = height,
                 .bits_per_sample = info_.bits_per_sample,
                 .samples_per_pixel = 1,
-                .frame_count = 1,
+                .frame_count = info_.frame_count,
                 .is_float = false,
                 .min_value = static_cast<double>(source_min),
                 .max_value = static_cast<double>(source_max),
@@ -611,6 +628,12 @@ namespace voilut
                 .value_range = static_cast<double>(source_max - source_min),
             };
             return preview;
+        }
+
+        std::expected<DecodedImage, std::string>
+        DicomRegionSource::preview(uint32_t max_dimension)
+        {
+            return preview_frame(max_dimension, 0);
         }
     } // namespace
 

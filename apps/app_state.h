@@ -10,6 +10,7 @@
 #include <expected>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -30,6 +31,9 @@ namespace voilut
 
 namespace voilut::app
 {
+    /// @brief 虚拟切片预览纹理的最大边长（有界内存）。
+    inline constexpr uint32_t kVirtualPreviewDimension = 4096;
+
     /// @brief 已记录的 ROI（原图坐标，缩放 / 平移 / 旋转后仍有效）。
     struct RoiRecord
     {
@@ -47,6 +51,15 @@ namespace voilut::app
     {
         voilut::DecodedImage image;
         std::shared_ptr<voilut::RegionSource> source;
+        /// 首帧显示直方图（在解码线程算好，避免主线程再遍历整幅图）。
+        voilut::Histogram histogram;
+    };
+
+    /// @brief 后台帧预览结果：单帧图像 + 该帧显示直方图。
+    struct FrameLoadResult
+    {
+        voilut::DecodedImage image;
+        voilut::Histogram histogram;
     };
 
     /// @brief 应用整体状态（回调通过 GLFW 的 user pointer 获取它）。
@@ -132,10 +145,22 @@ namespace voilut::app
         std::string load_path;                 ///< 正在加载的路径。
         std::size_t pending_index = 0;         ///< 加载期间用户请求的下一张。
         bool has_pending = false;              ///< 是否有待处理的翻页请求。
+        uint64_t image_generation = 0;         ///< 每次换图递增，用于丢弃过期的帧预览结果。
+
+        // 多帧预览（大图 / 大堆栈的按帧加载）。
+        bool frame_loading = false;            ///< 是否正在后台加载指定帧。
+        std::future<std::expected<FrameLoadResult, std::string>> frame_future;
+        uint32_t frame_request_frame = 0;      ///< 正在加载的帧号。
+        uint64_t frame_request_generation = 0; ///< 发起请求时的 image_generation。
+        uint32_t pending_frame = 0;            ///< 加载期间请求的下一帧。
+        bool has_pending_frame = false;
 
         // 细节纹理（虚拟切片 Phase 1b）。
         std::shared_ptr<voilut::RegionSource> region_source; ///< 区域源（虚拟图像）。
+        /// 串行化同一 RegionSource 上的预览 / 区域读取（接口约定见 region_source.h）。
+        std::shared_ptr<std::mutex> region_mutex = std::make_shared<std::mutex>();
         bool detail_enabled = true;                         ///< 用户是否启用 1:1 细节。
+        bool detail_enabled_last = true;                    ///< 上一帧的启用状态（检测开关边沿）。
         std::future<std::expected<voilut::PixelRegion, std::string>> detail_future;
         bool detail_inflight = false;
         uint64_t detail_generation = 0;
@@ -164,6 +189,20 @@ namespace voilut::app
     {
         return state.image != nullptr && state.image->meta.width != 0 &&
                state.image->meta.height != 0;
+    }
+
+    /// @brief 用户当前请求的帧号（帧加载中显示目标帧，而不是旧帧）。
+    [[nodiscard]] inline uint32_t target_frame_index(const AppState &state) noexcept
+    {
+        if (state.has_pending_frame)
+        {
+            return state.pending_frame;
+        }
+        if (state.frame_loading && state.frame_request_generation == state.image_generation)
+        {
+            return state.frame_request_frame;
+        }
+        return state.frame_index;
     }
 
 } // namespace voilut::app

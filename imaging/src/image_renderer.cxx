@@ -307,7 +307,14 @@ namespace voilut
         }
 
         // 缓冲创建完成后再创建管线（create_pipelines 会引用 params_buffer_）
-        create_pipelines(wgsl.value());
+        if (!vertex_buffer_ || !index_buffer_ || !params_buffer_)
+        {
+            return std::unexpected(std::string("创建图形缓冲失败（显存不足或设备丢失）"));
+        }
+        if (auto pipelines = create_pipelines(wgsl.value()); !pipelines)
+        {
+            return std::unexpected(pipelines.error());
+        }
 
         // 细节纹理数组：固定 4 层，每层 2048²，R32Uint（uint16 数值或 float 位模式）。
         {
@@ -322,6 +329,10 @@ namespace voilut
                 .sampleCount = 1,
             };
             detail_texture_ = context_.device.CreateTexture(&desc);
+            if (!detail_texture_)
+            {
+                return std::unexpected(std::string("创建细节纹理失败（显存不足或设备丢失）"));
+            }
             const wgpu::TextureViewDescriptor view_desc{
                 .dimension = wgpu::TextureViewDimension::e2DArray,
             };
@@ -333,6 +344,10 @@ namespace voilut
                 .entries = &entry,
             };
             detail_bind_group_ = context_.device.CreateBindGroup(&bg_desc);
+            if (!detail_bind_group_)
+            {
+                return std::unexpected(std::string("创建细节绑定组失败（显存不足或设备丢失）"));
+            }
             clear_detail();
         }
         return {};
@@ -929,11 +944,16 @@ namespace voilut
         pass.DrawIndexed(static_cast<uint32_t>(kQuadIndices.size()));
     }
 
-    void ImageRenderer::create_pipelines(std::string_view image_wgsl)
+    std::expected<void, std::string>
+    ImageRenderer::create_pipelines(std::string_view image_wgsl)
     {
         wgpu::ShaderSourceWGSL source{{.code = image_wgsl.data()}};
         wgpu::ShaderModuleDescriptor moduleDesc{.nextInChain = &source};
         wgpu::ShaderModule module = context_.device.CreateShaderModule(&moduleDesc);
+        if (!module)
+        {
+            return std::unexpected(std::string("创建着色器模块失败（WGSL 编译失败或设备丢失）"));
+        }
 
         // group 0：窗宽窗位 uniform
         wgpu::BindGroupLayoutEntry uniformEntry{
@@ -966,6 +986,10 @@ namespace voilut
             .entryCount = 1, .entries = &detailTextureEntry};
         wgpu::BindGroupLayout detailTextureLayout =
             context_.device.CreateBindGroupLayout(&detailTextureLayoutDesc);
+        if (!uniformLayout || !textureLayout || !detailTextureLayout)
+        {
+            return std::unexpected(std::string("创建绑定组布局失败（设备丢失）"));
+        }
         const std::array<wgpu::BindGroupLayout, 3> layouts = {uniformLayout, textureLayout,
                                                                detailTextureLayout};
         wgpu::PipelineLayoutDescriptor layoutDesc{
@@ -973,6 +997,10 @@ namespace voilut
             .bindGroupLayouts = layouts.data(),
         };
         wgpu::PipelineLayout pipelineLayout = context_.device.CreatePipelineLayout(&layoutDesc);
+        if (!pipelineLayout)
+        {
+            return std::unexpected(std::string("创建管线布局失败（设备丢失）"));
+        }
 
         // group 0 的绑定（params_buffer_ 已在 init() 中创建；
         // params_bind_group_ 随后使用管线自带的布局创建）。
@@ -1009,6 +1037,10 @@ namespace voilut
             .fragment = &fragmentState,
         };
         image_pipeline_ = context_.device.CreateRenderPipeline(&pipelineDesc);
+        if (!image_pipeline_)
+        {
+            return std::unexpected(std::string("创建渲染管线失败（着色器入口或设备丢失）"));
+        }
 
         const wgpu::BindGroupEntry paramsEntry{
             .binding = 0,
@@ -1021,6 +1053,11 @@ namespace voilut
             .entries = &paramsEntry,
         };
         params_bind_group_ = context_.device.CreateBindGroup(&paramsBgDesc);
+        if (!params_bind_group_)
+        {
+            return std::unexpected(std::string("创建窗宽窗位绑定组失败（设备丢失）"));
+        }
+        return {};
     }
 
     void ImageRenderer::update_quad()

@@ -509,17 +509,33 @@ if(BUILD_TESTING)
   add_executable(dicom_decode_test tests/dicom_decode_test.cxx)
   target_compile_options(dicom_decode_test PRIVATE ${PROJECT_WARNINGS})
   target_link_libraries(dicom_decode_test PRIVATE voilut)
-  add_test(NAME dicom_decode_test COMMAND dicom_decode_test
-           "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_fixture.dcm")
+
+  add_executable(dicom_multiframe_test tests/dicom_multiframe_test.cxx)
+  target_compile_options(dicom_multiframe_test PRIVATE ${PROJECT_WARNINGS})
+  target_link_libraries(dicom_multiframe_test PRIVATE voilut)
 
   find_package(Python3 COMPONENTS Interpreter)
   if(Python3_Interpreter_FOUND)
+    add_test(NAME dicom_decode_test COMMAND dicom_decode_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_fixture.dcm")
     add_test(NAME dicom_fixture
              COMMAND Python3::Interpreter
                      "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
                      "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_fixture.dcm" 256 256)
     set_tests_properties(dicom_fixture PROPERTIES FIXTURES_SETUP dicom_fixture)
     set_tests_properties(dicom_decode_test PROPERTIES FIXTURES_REQUIRED dicom_fixture)
+
+    add_test(NAME dicom_multiframe_test COMMAND dicom_multiframe_test
+             "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_multiframe_fixture.dcm")
+    add_test(NAME dicom_multiframe_fixture
+             COMMAND Python3::Interpreter
+                     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/make_test_dicom.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/test_dicom_multiframe_fixture.dcm" 32 32 2)
+    set_tests_properties(dicom_multiframe_fixture PROPERTIES FIXTURES_SETUP dicom_multiframe_fixture)
+    set_tests_properties(dicom_multiframe_test PROPERTIES
+                         FIXTURES_REQUIRED dicom_multiframe_fixture)
+  else()
+    message(STATUS "未找到 Python3，跳过 DICOM fixture 相关测试")
   endif()
 endif()
 

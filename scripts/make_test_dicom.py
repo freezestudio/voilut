@@ -10,6 +10,7 @@
 
 用法：
   python scripts/make_test_dicom.py out.dcm 20000 2000
+  python scripts/make_test_dicom.py out.dcm 32 32 2   # 多帧
 
 注意：宽高会直接决定文件大小（16 位未压缩，w*h*2 字节）；20000x2000 约 80 MB。
 """
@@ -39,7 +40,8 @@ def ds(text: str) -> bytes:
     return cs(text)
 
 
-def write_dicom(path: str, width: int, height: int) -> None:
+def write_dicom(path: str, width: int, height: int, frames: int = 1) -> None:
+    frames = max(1, frames)
     sop = "1.2.840.10008.5.1.4.1.1.7"  # Secondary Capture
     instance = "1.2.826.0.1.3680043.10.1000.1"
     implementation = "1.2.826.0.1.3680043.10.1000"
@@ -59,6 +61,8 @@ def write_dicom(path: str, width: int, height: int) -> None:
     dataset += elem(0x0008, 0x0060, b"CS", cs("OT"))
     dataset += elem(0x0028, 0x0002, b"US", struct.pack("<H", 1))
     dataset += elem(0x0028, 0x0004, b"CS", cs("MONOCHROME2"))
+    if frames > 1:
+        dataset += elem(0x0028, 0x0008, b"IS", ds(str(frames)))
     dataset += elem(0x0028, 0x0010, b"US", struct.pack("<H", height))
     dataset += elem(0x0028, 0x0011, b"US", struct.pack("<H", width))
     dataset += elem(0x0028, 0x0100, b"US", struct.pack("<H", 16))
@@ -71,11 +75,15 @@ def write_dicom(path: str, width: int, height: int) -> None:
     dataset += elem(0x0028, 0x1053, b"DS", ds("1"))
     dataset += elem(0x0028, 0x1054, b"CS", cs("HU"))
 
-    # 每行相同的水平渐变：存储值 1000..1063，对应 HU -24..39。
-    row = struct.pack("<%dH" % width, *[1000 + (x * 64) // width for x in range(width)])
-    pixels = bytearray(width * height * 2)
-    for y in range(height):
-        pixels[y * width * 2 : (y + 1) * width * 2] = row
+    # 每帧相同的水平渐变：第 0 帧存储值 1000..1063，第 1 帧 2000..2063。
+    pixels = bytearray()
+    for frame in range(frames):
+        row = struct.pack(
+            "<%dH" % width,
+            *[1000 + frame * 1000 + (x * 64) // width for x in range(width)],
+        )
+        for _ in range(height):
+            pixels.extend(row)
     dataset += elem(0x7FE0, 0x0010, b"OW", bytes(pixels))
 
     with open(path, "wb") as stream:
@@ -83,17 +91,19 @@ def write_dicom(path: str, width: int, height: int) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        print("用法: python scripts/make_test_dicom.py <输出.dcm> <宽> <高>", file=sys.stderr)
+    if len(sys.argv) not in (4, 5):
+        print("用法: python scripts/make_test_dicom.py <输出.dcm> <宽> <高> [帧数]",
+              file=sys.stderr)
         return 2
     path = sys.argv[1]
     width = int(sys.argv[2])
     height = int(sys.argv[3])
-    if width <= 0 or height <= 0:
-        print("宽高必须为正数", file=sys.stderr)
+    frames = int(sys.argv[4]) if len(sys.argv) == 5 else 1
+    if width <= 0 or height <= 0 or frames <= 0:
+        print("宽高与帧数必须为正数", file=sys.stderr)
         return 2
-    write_dicom(path, width, height)
-    print(f"{path}: {width}x{height} ({width * height * 2} 字节像素)")
+    write_dicom(path, width, height, frames)
+    print(f"{path}: {width}x{height}x{frames} ({width * height * frames * 2} 字节像素)")
     return 0
 
 

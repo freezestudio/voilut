@@ -155,6 +155,9 @@ namespace voilut
             [[nodiscard]] std::expected<DecodedImage, std::string>
             preview(uint32_t max_dimension) override;
 
+            [[nodiscard]] std::expected<DecodedImage, std::string>
+            preview_frame(uint32_t max_dimension, uint32_t frame) override;
+
             [[nodiscard]] std::expected<PixelRegion, std::string>
             read_region(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                         uint32_t frame) override;
@@ -302,8 +305,14 @@ namespace voilut
             return region;
         }
 
-        std::expected<DecodedImage, std::string> TiffRegionSource::preview(uint32_t max_dimension)
+        std::expected<DecodedImage, std::string>
+        TiffRegionSource::preview_frame(uint32_t max_dimension, uint32_t frame)
         {
+            if (frame >= info_.frame_count)
+            {
+                return std::unexpected(
+                    std::format("帧序号越界：{}（共 {} 帧）", frame, info_.frame_count));
+            }
             max_dimension = std::max(1u, max_dimension);
             const uint32_t width = info_.width;
             const uint32_t height = info_.height;
@@ -318,10 +327,11 @@ namespace voilut
             preview.scale = info_.scale;
             preview.padding = info_.padding;
             preview.modality_unit = info_.modality_unit;
+            preview.stored_frame = frame;
 
             if (max_side <= max_dimension)
             {
-                auto region = read_region(0, 0, width, height, 0);
+                auto region = read_region(0, 0, width, height, frame);
                 if (!region)
                 {
                     return std::unexpected(region.error());
@@ -335,7 +345,7 @@ namespace voilut
                         .height = height,
                         .bits_per_sample = info_.bits_per_sample,
                         .samples_per_pixel = 1,
-                        .frame_count = 1,
+                        .frame_count = info_.frame_count,
                         .is_float = true,
                         .min_value = stats.min_value,
                         .max_value = stats.max_value,
@@ -353,7 +363,7 @@ namespace voilut
                         .height = height,
                         .bits_per_sample = info_.bits_per_sample,
                         .samples_per_pixel = 1,
-                        .frame_count = 1,
+                        .frame_count = info_.frame_count,
                         .is_float = false,
                         .min_value = stats.min_value,
                         .max_value = stats.max_value,
@@ -379,7 +389,7 @@ namespace voilut
             {
                 return std::unexpected(std::format("无法打开 TIFF 文件：{}", path_));
             }
-            if (TIFFSetDirectory(tif.get(), 0) != 1)
+            if (TIFFSetDirectory(tif.get(), static_cast<tdir_t>(frame)) != 1)
             {
                 return std::unexpected(std::string("无法定位 TIFF 第 0 页"));
             }
@@ -591,7 +601,7 @@ namespace voilut
                         .height = height,
                         .bits_per_sample = info_.bits_per_sample,
                         .samples_per_pixel = 1,
-                        .frame_count = 1,
+                        .frame_count = info_.frame_count,
                         .is_float = true,
                         .min_value = stats.min_value,
                         .max_value = stats.max_value,
@@ -618,7 +628,7 @@ namespace voilut
                         .height = height,
                         .bits_per_sample = info_.bits_per_sample,
                         .samples_per_pixel = 1,
-                        .frame_count = 1,
+                        .frame_count = info_.frame_count,
                         .is_float = false,
                         .min_value = stats.min_value,
                         .max_value = stats.max_value,
@@ -634,6 +644,12 @@ namespace voilut
                 return std::unexpected(std::string("内存不足：无法分配预览像素"));
             }
             return preview;
+        }
+
+        std::expected<DecodedImage, std::string>
+        TiffRegionSource::preview(uint32_t max_dimension)
+        {
+            return preview_frame(max_dimension, 0);
         }
     } // namespace
 

@@ -254,7 +254,8 @@ int main(int argc, char **argv)
                     --warmup_frames;
                     glfwPollEvents();
                 }
-                else if (state.detail_dirty || state.loading || state.detail_inflight)
+                else if (state.detail_dirty || state.loading || state.detail_inflight ||
+                         state.frame_loading)
                 {
                     // 细节请求有 120 ms 防抖；后台解码/读区域完成时会 post 事件，
                     // 但事件可能早于 future 就绪被消费。用超时兜底，避免按需渲染
@@ -266,9 +267,45 @@ int main(int argc, char **argv)
                     glfwWaitEvents();
                 }
 
+                // 窗口最小化 / 尺寸为 0 时没有可绘制的表面；跳过本帧，
+                // 等窗口恢复事件再继续。
+                int framebuffer_width_now = 0;
+                int framebuffer_height_now = 0;
+                glfwGetFramebufferSize(window, &framebuffer_width_now, &framebuffer_height_now);
+                if (framebuffer_width_now <= 0 || framebuffer_height_now <= 0)
+                {
+                    continue;
+                }
+
+                // 先取表面纹理：失败（最小化、Outdated、设备丢失）时不要进入
+                // ImGui 帧，否则会在空纹理上创建 view。
+                wgpu::SurfaceTexture surfaceTexture;
+                context.surface.GetCurrentTexture(&surfaceTexture);
+                const wgpu::SurfaceGetCurrentTextureStatus surface_status = surfaceTexture.status;
+                if (surface_status != wgpu::SurfaceGetCurrentTextureStatus::SuccessOptimal &&
+                    surface_status != wgpu::SurfaceGetCurrentTextureStatus::SuccessSuboptimal)
+                {
+                    if (surface_status == wgpu::SurfaceGetCurrentTextureStatus::Outdated ||
+                        surface_status == wgpu::SurfaceGetCurrentTextureStatus::Lost)
+                    {
+                        context.ConfigureSurface(static_cast<uint32_t>(framebuffer_width_now),
+                                                 static_cast<uint32_t>(framebuffer_height_now));
+                        glfwPostEmptyEvent();
+                    }
+                    else
+                    {
+                        // Timeout / Error：短暂等待后重试，避免忙等。
+                        // post 一次空事件，保证下一轮 WaitEvents 立即返回并重试。
+                        glfwWaitEventsTimeout(0.05);
+                        glfwPostEmptyEvent();
+                    }
+                    continue;
+                }
+
                 ImGui_ImplWGPU_NewFrame();
                 ImGui_ImplGlfw_NewFrame();
                 poll_load(&state);
+                poll_frame(&state);
                 update_detail(&state);
                 ImGui::NewFrame();
                 draw_menu_bar(&state);
@@ -285,8 +322,6 @@ int main(int argc, char **argv)
                 draw_error_popup(&state);
                 ImGui::Render();
 
-                wgpu::SurfaceTexture surfaceTexture;
-                context.surface.GetCurrentTexture(&surfaceTexture);
                 wgpu::RenderPassColorAttachment attachment{
                     .view = surfaceTexture.texture.CreateView(),
                     .loadOp = wgpu::LoadOp::Clear,

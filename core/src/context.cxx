@@ -74,8 +74,20 @@ namespace voilut
         {
             throw std::runtime_error("Surface 不支持任何可用的纹理格式");
         }
-        // 取第一种推荐格式（通常是 BGRA8Unorm 或 RGBA8Unorm）
+        // 取推荐格式。优先非 sRGB 格式：着色器与 ImGui 输出的已经是显示域
+        // （sRGB 编码）的灰度/颜色，若 surface 为 *Srgb，GPU 会再做一次
+        // 线性 → sRGB 编码，整体会偏亮。
         format = capabilities.formats[0];
+        for (uint32_t i = 0; i < capabilities.formatCount; ++i)
+        {
+            const wgpu::TextureFormat candidate = capabilities.formats[i];
+            if (candidate == wgpu::TextureFormat::BGRA8Unorm ||
+                candidate == wgpu::TextureFormat::RGBA8Unorm)
+            {
+                format = candidate;
+                break;
+            }
+        }
 
         wgpu::SurfaceConfiguration config{
             .device = device,

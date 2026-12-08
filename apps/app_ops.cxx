@@ -44,6 +44,25 @@ namespace voilut::app
         state->renderer->set_window(state->window_setting.level, state->window_setting.width);
     }
 
+    bool effective_invert(const AppState *state) noexcept
+    {
+        if (state == nullptr)
+        {
+            return false;
+        }
+        const bool negative_slope =
+            state->image != nullptr && state->image->scale.flips_display();
+        return state->invert != negative_slope;
+    }
+
+    void refresh_invert(AppState *state)
+    {
+        if (state != nullptr && state->renderer != nullptr)
+        {
+            state->renderer->set_invert(effective_invert(state));
+        }
+    }
+
     /// @brief 记录并弹出一次错误（同时保留 stdout 日志）。
     void report_error(AppState *state, std::string message)
     {
@@ -99,6 +118,13 @@ namespace voilut::app
                    : voilut::compute_histogram(image.frame_pixels(frame), low, high, exclusion);
     }
 
+    voilut::Histogram compute_frame_histogram(const voilut::DecodedImage &image, uint32_t frame)
+    {
+        const voilut::ImageMeta &meta = image.meta;
+        return frame_histogram(image, frame, meta.min_value,
+                               std::max(meta.max_value, meta.min_value + 1.0), image.padding);
+    }
+
     /// @brief 设置窗宽滑块范围与拖拽盘限（浮点按值域比例）。
     void set_width_limits(AppState *state, const voilut::ImageMeta &meta)
     {
@@ -110,10 +136,11 @@ namespace voilut::app
         else
         {
             state->width_min = 1.0;
-            // 滑块上限不超过该位深可表示的跨度（8 位文件不会出现 65535 的窗宽）。
-            state->width_max =
-                std::min(std::max(meta.value_range, 2.0),
-                         voilut::max_stored_value(meta.bits_per_sample));
+            // 滑块上限至少覆盖该位深的最小自动窗宽，否则自动窗 / ROI 窗会
+            // 超过滑块范围（例如低对比图像的 p99-p1 < 100，自动窗宽却取 100）。
+            state->width_max = std::min(
+                std::max(meta.value_range, voilut::min_auto_width(meta.bits_per_sample)),
+                voilut::max_stored_value(meta.bits_per_sample));
         }
     }
 
@@ -187,6 +214,32 @@ namespace voilut::app
         fit_to_window(state);
     }
 
+    namespace
+    {
+        /// @brief 把外部来源（DICOM 默认窗 / 会话记忆）的窗值纳入滑块范围。
+        /// @details 厂商默认窗可能宽于实际统计值域，不能因为滑块范围而把它夹窄。
+        void ensure_window_limits(AppState *state, const voilut::WindowSetting &window)
+        {
+            if (state == nullptr)
+            {
+                return;
+            }
+            state->level_min = std::min(state->level_min, window.level);
+            state->level_max = std::max(state->level_max, window.level);
+            if (state->image != nullptr && !state->image->meta.is_float)
+            {
+                const double cap =
+                    voilut::max_stored_value(state->image->meta.bits_per_sample);
+                state->width_max = std::max(state->width_max, std::min(window.width, cap));
+            }
+            else
+            {
+                state->width_max = std::max(state->width_max, window.width);
+            }
+            state->width_max = std::max(state->width_max, state->width_min);
+        }
+    } // namespace
+
     /// @brief 重置窗：优先用 DICOM 自带窗，否则用 p1/p99 自动窗。
     void reset_window(AppState *state)
     {
@@ -194,9 +247,15 @@ namespace voilut::app
         {
             return;
         }
-        state->window_setting = state->image->default_window
-                                    ? *state->image->default_window
-                                    : voilut::auto_window(state->image->meta);
+        if (state->image->default_window)
+        {
+            state->window_setting = *state->image->default_window;
+            ensure_window_limits(state, state->window_setting);
+        }
+        else
+        {
+            state->window_setting = voilut::auto_window(state->image->meta);
+        }
         state->roi_windowed = false;
         apply_window(state);
     }
@@ -230,7 +289,7 @@ namespace voilut::app
         state->roi_start_y = 0.0;
         state->roi_image = {};
 
-        state->renderer->set_invert(state->invert);
+        state->renderer->set_invert(effective_invert(state));
         state->renderer->set_interpolation(state->linear);
         state->renderer->set_orientation(state->orientation);
         reset_window(state);
@@ -361,7 +420,8 @@ namespace voilut::app
 
     /// @brief 把解码结果应用到状态与渲染器。
     void apply_image(AppState *state, voilut::DecodedImage image, const std::string &path,
-                     std::shared_ptr<voilut::RegionSource> source)
+                     std::shared_ptr<voilut::RegionSource> source,
+                     std::optional<voilut::Histogram> histogram)
     {
         // 先保存上一张的窗值。
         if (state->remember_window && state->image != nullptr && !state->current_path.empty())
@@ -370,18 +430,23 @@ namespace voilut::app
         }
 
         // 先上传纹理：失败时保留当前图像，并向用户报告原因（例如超过纹理上限）。
+        const uint32_t initial_frame = image.stored_frame;
         if (state->renderer != nullptr)
         {
-            if (auto uploaded = upload_frame(*state->renderer, image, 0); !uploaded)
+            if (auto uploaded = upload_frame(*state->renderer, image, initial_frame); !uploaded)
             {
                 report_error(state, uploaded.error());
                 return;
             }
         }
 
+        // 新图完成后，之前发出的帧预览请求全部失效。
+        ++state->image_generation;
+        state->has_pending_frame = false;
+
         *state->image = std::move(image);
         state->current_path = path;
-        state->frame_index = 0;
+        state->frame_index = initial_frame;
         state->region_source = std::move(source);
         ++state->detail_generation;
         state->detail_loaded = {};
@@ -417,20 +482,20 @@ namespace voilut::app
         state->roi_start_y = 0.0;
         state->roi_image = {};
 
-        state->renderer->set_invert(state->invert);
+        state->renderer->set_invert(effective_invert(state));
         state->renderer->set_interpolation(state->linear);
         state->renderer->set_orientation(state->orientation);
 
-        // 直方图：只在新图加载时计算一次（首帧，[min, max] 上的 256 桶）。
-        state->histogram = frame_histogram(*state->image, 0, meta.min_value,
-                                           std::max(meta.max_value, meta.min_value + 1.0),
-                                           state->image->padding);
+        // 直方图：后台解码线程通常已算好；缺失时再在主线程补算（兼容旧调用）。
+        state->histogram = histogram ? std::move(*histogram)
+                                     : compute_frame_histogram(*state->image, initial_frame);
 
         // 窗值：优先恢复该图的上次窗值，否则 DICOM 默认窗 → p1/p99 自动窗。
         const auto it = state->remembered.find(path);
         if (state->remember_window && it != state->remembered.end())
         {
             state->window_setting = it->second;
+            ensure_window_limits(state, state->window_setting);
             apply_window(state);
         }
         else
@@ -486,10 +551,75 @@ namespace voilut::app
         }
     }
 
+    namespace
+    {
+        /// @brief 启动一次后台帧预览（仅虚拟切片 / 大堆栈路径）。
+        void start_frame_load(AppState *state, uint32_t frame)
+        {
+            if (state->region_source == nullptr || state->image == nullptr)
+            {
+                return;
+            }
+            state->frame_loading = true;
+            state->frame_request_frame = frame;
+            state->frame_request_generation = state->image_generation;
+            auto source = state->region_source;
+            auto region_mutex = state->region_mutex;
+            GLFWwindow *window = state->window;
+            try
+            {
+                state->frame_future = std::async(
+                    std::launch::async, [source, region_mutex, frame, window]() {
+                        std::expected<FrameLoadResult, std::string> result;
+                        try
+                        {
+                            std::lock_guard<std::mutex> lock(*region_mutex);
+                            auto image = source->preview_frame(kVirtualPreviewDimension, frame);
+                            if (!image)
+                            {
+                                result = std::unexpected(image.error());
+                            }
+                            else
+                            {
+                                voilut::Histogram histogram =
+                                    compute_frame_histogram(*image, image->stored_frame);
+                                result = FrameLoadResult{.image = std::move(*image),
+                                                         .histogram = std::move(histogram)};
+                            }
+                        }
+                        catch (const std::exception &error)
+                        {
+                            result =
+                                std::unexpected(std::format("帧预览失败：{}", error.what()));
+                        }
+                        catch (...)
+                        {
+                            result = std::unexpected(std::string("帧预览失败：未知异常"));
+                        }
+                        if (window != nullptr)
+                        {
+                            glfwPostEmptyEvent();
+                        }
+                        return result;
+                    });
+            }
+            catch (const std::exception &error)
+            {
+                state->frame_loading = false;
+                report_error(state, std::format("无法启动帧预览：{}", error.what()));
+            }
+            catch (...)
+            {
+                state->frame_loading = false;
+                report_error(state, std::string("无法启动帧预览：未知异常"));
+            }
+        }
+    } // namespace
+
     /// @brief 切换多页 / 多帧文件的当前帧（保持窗值，重算该帧统计与直方图）。
     void set_frame(AppState *state, uint32_t frame)
     {
-        if (state->image == nullptr)
+        if (state->image == nullptr || state->loading)
         {
             return;
         }
@@ -499,8 +629,21 @@ namespace voilut::app
             return;
         }
         frame %= count;
-        if (frame == state->frame_index)
+        if (frame == target_frame_index(*state))
         {
+            return;
+        }
+
+        // 虚拟切片 / 大堆栈：当前只把一帧保存在内存里，切帧需要后台重新生成预览。
+        if (state->region_source != nullptr)
+        {
+            if (state->frame_loading)
+            {
+                state->pending_frame = frame;
+                state->has_pending_frame = true;
+                return;
+            }
+            start_frame_load(state, frame);
             return;
         }
 
@@ -526,6 +669,7 @@ namespace voilut::app
         state->level_min = std::min(state->level_min, state->window_setting.level);
         state->level_max = std::max(state->level_max, state->window_setting.level);
         set_width_limits(state, meta);
+        ensure_window_limits(state, state->window_setting);
         state->histogram = frame_histogram(*state->image, frame, stats.min_value,
                                            std::max(stats.max_value, stats.min_value + 1.0),
                                            state->image->padding);
@@ -543,6 +687,102 @@ namespace voilut::app
                          static_cast<long long>(stats.min_value),
                          static_cast<long long>(stats.max_value));
         }
+    }
+
+    /// @brief 应用后台完成的帧预览（主循环每帧调用）。
+    void poll_frame(AppState *state)
+    {
+        if (!state->frame_loading || !state->frame_future.valid())
+        {
+            return;
+        }
+        if (state->frame_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            return;
+        }
+        std::expected<FrameLoadResult, std::string> result;
+        try
+        {
+            result = state->frame_future.get();
+        }
+        catch (const std::exception &error)
+        {
+            result = std::unexpected(std::format("帧预览失败：{}", error.what()));
+        }
+        catch (...)
+        {
+            result = std::unexpected(std::string("帧预览失败：未知异常"));
+        }
+        state->frame_loading = false;
+
+        const bool current = state->image != nullptr && state->region_source != nullptr &&
+                             !state->loading &&
+                             state->frame_request_generation == state->image_generation;
+        if (result && current)
+        {
+            voilut::DecodedImage image = std::move(result->image);
+            voilut::Histogram histogram = std::move(result->histogram);
+            const uint32_t frame = image.stored_frame;
+            if (auto uploaded = upload_frame(*state->renderer, image, frame); !uploaded)
+            {
+                report_error(state, uploaded.error());
+            }
+            else
+            {
+                *state->image = std::move(image);
+                state->frame_index = frame;
+                voilut::ImageMeta &meta = state->image->meta;
+                // preview_frame 与直方图都已在后台算好。
+                state->level_min = meta.min_value - meta.value_range * 0.05;
+                state->level_max = meta.max_value + meta.value_range * 0.05;
+                state->level_min = std::min(state->level_min, state->window_setting.level);
+                state->level_max = std::max(state->level_max, state->window_setting.level);
+                set_width_limits(state, meta);
+                ensure_window_limits(state, state->window_setting);
+                state->histogram = std::move(histogram);
+                apply_window(state);
+
+                // 旧帧的细节纹理与 CPU 副本全部失效。
+                ++state->detail_generation;
+                state->detail_loaded = {};
+                state->detail_loaded_frame = 0;
+                state->detail_request = {};
+                state->detail_cache.clear();
+                for (auto &pixels : state->detail_pixels_u16)
+                {
+                    pixels.clear();
+                }
+                for (auto &pixels : state->detail_pixels_f32)
+                {
+                    pixels.clear();
+                }
+                state->detail_clock = 0;
+                state->renderer->clear_detail();
+                state->detail_last_viewport = state->viewport;
+                state->detail_last_orientation = state->orientation;
+                state->detail_last_frame = frame;
+                state->detail_dirty = true;
+                state->detail_changed_at = std::chrono::steady_clock::now();
+
+                update_window_title(state);
+                std::println("当前帧 {}/{}（后台预览，值域 {:.6g} ~ {:.6g}）", frame + 1,
+                             meta.frame_count, meta.min_value, meta.max_value);
+            }
+        }
+        else if (!result && current)
+        {
+            report_error(state, result.error());
+        }
+        // 换图 / 换源后旧结果直接丢弃；若用户已在新图上请求下一帧，
+        // has_pending_frame 会保留下来，下面用新的 source 继续加载。
+
+        if (state->has_pending_frame)
+        {
+            const uint32_t next = state->pending_frame;
+            state->has_pending_frame = false;
+            start_frame_load(state, next);
+        }
+        glfwPostEmptyEvent();
     }
 
     /// @brief 启动后台解码（完成后通过 glfwPostEmptyEvent 唤醒主循环）。
@@ -711,6 +951,18 @@ namespace voilut::app
             return;
         }
         const auto now = std::chrono::steady_clock::now();
+
+        // 菜单开关从「关闭」切到「开启」时，视口并没有变化；必须主动标脏，
+        // 否则下面的 !detail_dirty 分支会直接返回，细节永远不再加载。
+        if (state->detail_enabled != state->detail_enabled_last)
+        {
+            state->detail_enabled_last = state->detail_enabled;
+            if (state->detail_enabled)
+            {
+                state->detail_dirty = true;
+                state->detail_changed_at = now;
+            }
+        }
 
         if (state->detail_inflight && state->detail_future.valid() &&
             state->detail_future.wait_for(std::chrono::seconds(0)) ==
@@ -910,30 +1162,48 @@ namespace voilut::app
         state->detail_request_frame = state->frame_index;
         state->detail_inflight = true;
         auto source = state->region_source;
+        auto region_mutex = state->region_mutex;
         GLFWwindow *window = state->window;
         const uint32_t frame = state->frame_index;
-        state->detail_future = std::async(std::launch::async, [source, request, frame, window]() {
-            std::expected<voilut::PixelRegion, std::string> result;
-            try
-            {
-                result = source->read_region(static_cast<uint32_t>(request.x),
-                                             static_cast<uint32_t>(request.y),
-                                             static_cast<uint32_t>(request.width),
-                                             static_cast<uint32_t>(request.height), frame);
-            }
-            catch (const std::exception &error)
-            {
-                result = std::unexpected(std::format("细节读取失败：{}", error.what()));
-            }
-            catch (...)
-            {
-                result = std::unexpected(std::string("细节读取失败：未知异常"));
-            }
-            if (window != nullptr)
-            {
-                glfwPostEmptyEvent();
-            }
-            return result;
-        });
+        try
+        {
+            state->detail_future =
+                std::async(std::launch::async, [source, region_mutex, request, frame, window]() {
+                std::expected<voilut::PixelRegion, std::string> result;
+                try
+                {
+                    std::lock_guard<std::mutex> lock(*region_mutex);
+                    result = source->read_region(static_cast<uint32_t>(request.x),
+                                                 static_cast<uint32_t>(request.y),
+                                                 static_cast<uint32_t>(request.width),
+                                                 static_cast<uint32_t>(request.height), frame);
+                }
+                catch (const std::exception &error)
+                {
+                    result = std::unexpected(std::format("细节读取失败：{}", error.what()));
+                }
+                catch (...)
+                {
+                    result = std::unexpected(std::string("细节读取失败：未知异常"));
+                }
+                if (window != nullptr)
+                {
+                    glfwPostEmptyEvent();
+                }
+                return result;
+            });
+        }
+        catch (const std::exception &error)
+        {
+            state->detail_inflight = false;
+            state->detail_dirty = false;
+            std::println("无法启动细节读取：{}", error.what());
+        }
+        catch (...)
+        {
+            state->detail_inflight = false;
+            state->detail_dirty = false;
+            std::println("无法启动细节读取：未知异常");
+        }
     }
 } // namespace voilut::app

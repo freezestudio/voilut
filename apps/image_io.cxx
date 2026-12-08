@@ -43,8 +43,6 @@ namespace voilut::app
     {
         /// @brief 无法查询设备上限时的保守纹理边长（WebGPU 基础档）。
         constexpr uint32_t kFallbackTextureDimension = 8192;
-        /// @brief 虚拟预览纹理的最大边长（有界内存；细节由后续 phase 提供）。
-        constexpr uint32_t kVirtualPreviewDimension = 4096;
 
         /// @brief 解码：小图全量；超过设备纹理上限的大图走区域源预览，避免分配整幅像素。
         std::expected<LoadedImage, std::string> load_for_viewer(const std::string &path,
@@ -71,10 +69,14 @@ namespace voilut::app
                         auto preview = (*source)->preview(kVirtualPreviewDimension);
                         if (preview)
                         {
+                            voilut::DecodedImage image = std::move(preview.value());
+                            voilut::Histogram histogram =
+                                compute_frame_histogram(image, image.stored_frame);
                             return LoadedImage{
-                                .image = std::move(preview.value()),
+                                .image = std::move(image),
                                 .source = std::shared_ptr<voilut::RegionSource>(
                                     std::move(*source)),
+                                .histogram = std::move(histogram),
                             };
                         }
                         if (total_bytes > voilut::kMaxDecodeBytes)
@@ -90,7 +92,11 @@ namespace voilut::app
             {
                 return std::unexpected(decoded.error());
             }
-            return LoadedImage{.image = std::move(decoded.value()), .source = {}};
+            voilut::DecodedImage image = std::move(decoded.value());
+            voilut::Histogram histogram = compute_frame_histogram(image, 0);
+            return LoadedImage{.image = std::move(image),
+                               .source = {},
+                               .histogram = std::move(histogram)};
         }
     } // namespace
 
@@ -102,27 +108,40 @@ namespace voilut::app
         const uint32_t max_texture_dimension =
             state->context != nullptr ? state->context->max_texture_dimension
                                       : kFallbackTextureDimension;
-        state->load_future = std::async(std::launch::async,
-                                        [path, window, max_texture_dimension]() {
-            std::expected<LoadedImage, std::string> result;
-            try
-            {
-                result = load_for_viewer(path, max_texture_dimension);
-            }
-            catch (const std::exception &error)
-            {
-                result = std::unexpected(std::format("解码失败：{}", error.what()));
-            }
-            catch (...)
-            {
-                result = std::unexpected(std::string("解码失败：未知异常"));
-            }
-            if (window != nullptr)
-            {
-                glfwPostEmptyEvent(); // 唤醒主循环（GLFW 允许跨线程调用）
-            }
-            return result;
-        });
+        try
+        {
+            state->load_future = std::async(std::launch::async,
+                                            [path, window, max_texture_dimension]() {
+                std::expected<LoadedImage, std::string> result;
+                try
+                {
+                    result = load_for_viewer(path, max_texture_dimension);
+                }
+                catch (const std::exception &error)
+                {
+                    result = std::unexpected(std::format("解码失败：{}", error.what()));
+                }
+                catch (...)
+                {
+                    result = std::unexpected(std::string("解码失败：未知异常"));
+                }
+                if (window != nullptr)
+                {
+                    glfwPostEmptyEvent(); // 唤醒主循环（GLFW 允许跨线程调用）
+                }
+                return result;
+            });
+        }
+        catch (const std::exception &error)
+        {
+            state->loading = false;
+            report_error(state, std::format("无法启动后台解码：{}", error.what()));
+        }
+        catch (...)
+        {
+            state->loading = false;
+            report_error(state, std::string("无法启动后台解码：未知异常"));
+        }
     }
 
     /// @brief 解码并显示图像列表中的第 `index` 项（后台解码，完成后在主循环应用）。
@@ -173,7 +192,7 @@ namespace voilut::app
         if (result)
         {
             apply_image(state, std::move(result->image), state->load_path,
-                        std::move(result->source));
+                        std::move(result->source), std::move(result->histogram));
         }
         else
         {

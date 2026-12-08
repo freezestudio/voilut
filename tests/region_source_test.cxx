@@ -361,6 +361,24 @@ int main()
             check((*source)->info().frame_count == 2, "frame_count = 2");
             check_u16_region(**source, 0, 2, 1, 8, 5, value0);
             check_u16_region(**source, 1, 2, 1, 8, 5, value1);
+
+            auto preview0 = (*source)->preview_frame(16, 0);
+            auto preview1 = (*source)->preview_frame(16, 1);
+            check(preview0.has_value() && preview1.has_value(), "多页预览可按帧生成");
+            if (preview0 && preview1)
+            {
+                check(preview0->meta.frame_count == 2 && preview0->stored_frame == 0,
+                      "第 0 帧预览记录总帧数与 stored_frame");
+                check(preview1->meta.frame_count == 2 && preview1->stored_frame == 1,
+                      "第 1 帧预览记录总帧数与 stored_frame");
+                check(preview1->frame_pixels(0).empty() && !preview1->frame_pixels(1).empty(),
+                      "预览只保存当前帧，frame_pixels 按 stored_frame 取值");
+                check(preview1->pixels.front() == value1(0, 0) &&
+                          preview1->pixels[6 * 12 + 11] == value1(11, 6),
+                      "第 1 帧预览像素正确");
+            }
+            auto out_of_range = (*source)->preview_frame(8, 2);
+            check(!out_of_range.has_value(), "越界帧预览返回错误");
         }
     }
 

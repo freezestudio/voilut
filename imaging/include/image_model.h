@@ -105,6 +105,14 @@ namespace voilut
             const double safe_slope = std::max(std::abs(slope), 1e-12);
             return modality_width / safe_slope;
         }
+
+        /// @brief 负 RescaleSlope 是否需要反转显示灰度。
+        /// @details 显示管线在存储域工作：slope < 0 时模态值随存储值递减，
+        ///          存储域的正向映射与模态域方向相反，因此显示时必须再反色一次。
+        [[nodiscard]] bool flips_display() const noexcept
+        {
+            return !is_float && slope < 0.0;
+        }
     };
 
     /// @brief 整数图像存储域的可表示跨度上限（按位深取 `2^bits - 1`）。
@@ -142,6 +150,8 @@ namespace voilut
         /// `pixels` / `float_pixels` 的长度按 `preview_width * preview_height` 计算。
         uint32_t preview_width = 0;
         uint32_t preview_height = 0;
+        /// 已存储像素的起始帧号；预览路径只保存当前帧时指向该帧（全量解码为 0）。
+        uint32_t stored_frame = 0;
         /// 16 位像素（行优先，连续存所有帧）：第 f 帧从 `f * texture_width * texture_height` 开始。
         std::vector<uint16_t> pixels;
         /// 32 位浮点像素（`pixel_type == Float32` 时使用，同样连续存所有帧）。
@@ -174,16 +184,17 @@ namespace voilut
         [[nodiscard]] std::span<const uint16_t> frame_pixels(uint32_t index) const noexcept
         {
             if (pixel_type != PixelType::UInt16 || index >= meta.frame_count ||
-                texture_width() == 0 || texture_height() == 0)
+                index < stored_frame || texture_width() == 0 || texture_height() == 0)
             {
                 return {};
             }
             const size_t count = static_cast<size_t>(texture_width()) * texture_height();
-            if (pixels.size() < count * (static_cast<size_t>(index) + 1))
+            const size_t relative = index - stored_frame;
+            if (pixels.size() < count * (relative + 1))
             {
                 return {};
             }
-            return {pixels.data() + count * index, count};
+            return {pixels.data() + count * relative, count};
         }
 
         /// @brief 取指定帧的浮点像素视图（越界返回空 span）。
@@ -191,16 +202,17 @@ namespace voilut
         [[nodiscard]] std::span<const float> frame_floats(uint32_t index) const noexcept
         {
             if (pixel_type != PixelType::Float32 || index >= meta.frame_count ||
-                meta.width == 0 || meta.height == 0)
+                index < stored_frame || meta.width == 0 || meta.height == 0)
             {
                 return {};
             }
             const size_t count = static_cast<size_t>(texture_width()) * texture_height();
-            if (float_pixels.size() < count * (static_cast<size_t>(index) + 1))
+            const size_t relative = index - stored_frame;
+            if (float_pixels.size() < count * (relative + 1))
             {
                 return {};
             }
-            return {float_pixels.data() + count * index, count};
+            return {float_pixels.data() + count * relative, count};
         }
     };
 

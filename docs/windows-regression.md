@@ -43,7 +43,7 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest 必须 **7/7** 通过：
+CTest 必须 **9/9** 通过：
 
 - `window_model_test`
 - `decode_test`
@@ -52,6 +52,8 @@ CTest 必须 **7/7** 通过：
 - `detail_integration_test`（缓存命中不重复读取）
 - `dicom_fixture`（生成合成 DICOM）
 - `dicom_decode_test`（全量解码 / 窗值 / 区域读取）
+- `dicom_multiframe_fixture`（生成合成多帧 DICOM）
+- `dicom_multiframe_test`（多帧解码 / 区域读取 / 按帧预览）
 
 ### 1.3 单文件检查
 

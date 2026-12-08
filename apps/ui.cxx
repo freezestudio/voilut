@@ -196,7 +196,7 @@ namespace voilut::app
             if (menu_item("反色", "I", state->invert))
             {
                 state->invert = !state->invert;
-                state->renderer->set_invert(state->invert);
+                refresh_invert(state);
             }
             item_tooltip("反转显示灰度");
 
@@ -339,8 +339,23 @@ namespace voilut::app
         if (state->image != nullptr && hist.peak > 0)
         {
             // 当前窗区间：半透明高亮，可直观看出「被映射到显示范围的是哪一段值域」。
-            const double lower = state->window_setting.level - state->window_setting.width * 0.5;
-            const double upper = state->window_setting.level + state->window_setting.width * 0.5;
+            // DICOM 精确模式的下界是 L-0.5-(W-1)/2，与简化公式不同。
+            double lower = state->window_setting.level - state->window_setting.width * 0.5;
+            double upper = state->window_setting.level + state->window_setting.width * 0.5;
+            if (state->voi_mode == voilut::VoiMode::Dicom &&
+                state->window_setting.width > 1.0)
+            {
+                const double center = state->window_setting.level - 0.5;
+                const double half = (state->window_setting.width - 1.0) * 0.5;
+                lower = center - half;
+                upper = center + half;
+            }
+            else if (state->voi_mode == voilut::VoiMode::Dicom)
+            {
+                // W <= 1 退化为阈值：用 1 个值域的窄带表示阈值位置。
+                lower = state->window_setting.level - 0.5;
+                upper = lower + 1.0;
+            }
             const float xa = value_to_x(lower);
             const float xb = value_to_x(upper);
             draw_list->AddRectFilled(ImVec2(xa, p0.y), ImVec2(xb, p1.y),
@@ -480,6 +495,10 @@ namespace voilut::app
             ImGui::TextDisabled("已排除填充值 %.0f ~ %.0f（不参与统计 / 直方图 / ROI）",
                                 state->image->padding.low, state->image->padding.high);
         }
+        if (state->image->scale.flips_display())
+        {
+            ImGui::TextDisabled("负 RescaleSlope：显示灰度已自动反转");
+        }
         if (state->renderer->preview_scale() > 1)
         {
             ImGui::TextDisabled("预览：纹理降采样 1/%u", state->renderer->preview_scale());
@@ -497,7 +516,7 @@ namespace voilut::app
 
         if (meta.frame_count > 1)
         {
-            int frame = static_cast<int>(state->frame_index);
+            int frame = static_cast<int>(target_frame_index(*state));
             ImGui::SetNextItemWidth(-1.0f);
             if (ImGui::SliderInt("##frame", &frame, 0,
                                  static_cast<int>(meta.frame_count) - 1, "帧 %d"))
@@ -660,7 +679,7 @@ namespace voilut::app
         ImGui::Separator();
         if (ImGui::Checkbox("反色 (I)", &state->invert))
         {
-            state->renderer->set_invert(state->invert);
+            refresh_invert(state);
         }
         item_tooltip("反转显示灰度，不修改原始像素");
         ImGui::SameLine();
@@ -710,7 +729,7 @@ namespace voilut::app
         {
             const voilut::ValueScale &scale = state->image->scale;
             const double ratio = voilut::display_ratio(state->hover_value, state->window_setting,
-                                                       state->invert, state->voi_mode);
+                                                       effective_invert(state), state->voi_mode);
             const bool has_modality = !state->image->modality_unit.empty() ||
                                       scale.slope != 1.0 || scale.intercept != 0.0;
             if (state->image->meta.is_float)
@@ -837,14 +856,27 @@ namespace voilut::app
     void draw_overlay(AppState *state)
     {
         ImDrawList *draw_list = ImGui::GetBackgroundDrawList();
+        std::string loading_text;
+        const char *loading_label = nullptr;
         if (state->loading)
         {
-            const char *text = "正在加载…";
-            const ImVec2 size = ImGui::CalcTextSize(text);
+            loading_text = "正在加载…";
+            loading_label = loading_text.c_str();
+        }
+        else if (state->frame_loading && state->image != nullptr &&
+                 state->frame_request_generation == state->image_generation)
+        {
+            loading_text = std::format("正在加载帧 {}/{}…", target_frame_index(*state) + 1,
+                                       state->image->meta.frame_count);
+            loading_label = loading_text.c_str();
+        }
+        if (loading_label != nullptr)
+        {
+            const ImVec2 size = ImGui::CalcTextSize(loading_label);
             const ImVec2 display = ImGui::GetIO().DisplaySize;
             draw_list->AddText(ImVec2((display.x - size.x) * 0.5f,
                                       ImGui::GetFrameHeight() + ui_px(state, 12.0f)),
-                               IM_COL32(255, 220, 120, 255), text);
+                               IM_COL32(255, 220, 120, 255), loading_label);
         }
         if (!has_image(*state))
         {

@@ -160,7 +160,8 @@ namespace voilut
         void record(wgpu::RenderPassEncoder &pass);
 
     private:
-        void create_pipelines(std::string_view image_wgsl);
+        [[nodiscard]] std::expected<void, std::string>
+        create_pipelines(std::string_view image_wgsl);
         void update_quad();
 
         Context &context_; ///< WebGPU 环境引用。

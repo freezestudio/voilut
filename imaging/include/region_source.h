@@ -76,6 +76,22 @@ namespace voilut
         [[nodiscard]] virtual std::expected<DecodedImage, std::string>
         preview(uint32_t max_dimension) = 0;
 
+        /// @brief 全图预览（指定帧），最长边不超过 `max_dimension`。
+        /// @param max_dimension 预览最大边长。
+        /// @param frame 帧序号（0-based）。
+        /// @return 预览图像；返回的 `meta.frame_count` 为总帧数，
+        ///         `stored_frame` 为本次实际解码的帧（其余帧不保存在内存中）。
+        /// @note 默认实现只支持第 0 帧；具体图像源应覆盖以支持多帧预览。
+        [[nodiscard]] virtual std::expected<DecodedImage, std::string>
+        preview_frame(uint32_t max_dimension, uint32_t frame)
+        {
+            if (frame == 0)
+            {
+                return preview(max_dimension);
+            }
+            return std::unexpected(std::string("该图像源不支持指定帧预览"));
+        }
+
         /// @brief 读取一块原图区域。
         /// @param x 左上角 x（越界部分会被裁剪）。
         /// @param y 左上角 y。

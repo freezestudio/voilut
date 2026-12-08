@@ -253,7 +253,7 @@ namespace voilut::app
             break;
         case GLFW_KEY_I:
             state->invert = !state->invert;
-            state->renderer->set_invert(state->invert);
+            refresh_invert(state);
             break;
         case GLFW_KEY_L:
             state->linear = !state->linear;
@@ -274,13 +274,15 @@ namespace voilut::app
             if (state->image != nullptr && state->image->meta.frame_count > 1)
             {
                 const uint32_t count = state->image->meta.frame_count;
-                set_frame(state, (state->frame_index + count - 1) % count);
+                const uint32_t base = target_frame_index(*state);
+                set_frame(state, (base + count - 1) % count);
             }
             break;
         case GLFW_KEY_PERIOD:
             if (state->image != nullptr && state->image->meta.frame_count > 1)
             {
-                set_frame(state, state->frame_index + 1);
+                const uint32_t base = target_frame_index(*state);
+                set_frame(state, base + 1);
             }
             break;
         case GLFW_KEY_LEFT:

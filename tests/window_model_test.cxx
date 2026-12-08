@@ -219,6 +219,9 @@ int main()
     const ValueScale negative_scale{.slope = -2.0, .intercept = 0.0, .storage_offset = 0.0};
     check(near(negative_scale.to_modality(10.0), -20.0), "负 slope：模态值取反");
     check(near(negative_scale.width_to_modality(5.0), 10.0), "负 slope：窗宽用绝对值");
+    check(negative_scale.flips_display(), "负 slope：显示需要反转灰度");
+    check(!ct_scale.flips_display() && !slope_scale.flips_display(),
+          "正 slope：显示不额外反转");
 
     // ---------------- 9) 位深（TIFF / DICOM 文件属性） ----------------
     std::printf("9) 位深\n");
@@ -264,6 +267,31 @@ int main()
     const Histogram float_edge_hist = compute_histogram_float(float_edges, 10.0, 20.0);
     check(float_edge_hist.bins.front() == 1 && float_edge_hist.bins.back() == 1,
           "浮点直方图两端闭合");
+
+    // ---------------- 11) 预览只保存当前帧（stored_frame 偏移） ----------------
+    std::printf("11) 预览帧偏移\n");
+    DecodedImage preview;
+    preview.meta.width = 2;
+    preview.meta.height = 2;
+    preview.meta.frame_count = 3;
+    preview.meta.bits_per_sample = 16;
+    preview.stored_frame = 1;
+    preview.pixels = {10, 11, 12, 13};
+    check(preview.frame_pixels(0).empty(), "stored_frame 之前的帧不可用");
+    check(preview.frame_pixels(1).size() == 4 && preview.frame_pixels(1).front() == 10,
+          "stored_frame 对应的帧可读");
+    check(preview.frame_pixels(2).empty(), "stored_frame 之后的帧不可用");
+    DecodedImage float_preview;
+    float_preview.meta.width = 2;
+    float_preview.meta.height = 2;
+    float_preview.meta.frame_count = 2;
+    float_preview.meta.is_float = true;
+    float_preview.pixel_type = DecodedImage::PixelType::Float32;
+    float_preview.stored_frame = 1;
+    float_preview.float_pixels = {1.5f, 2.5f, 3.5f, 4.5f};
+    check(float_preview.frame_floats(1).size() == 4 &&
+              near(float_preview.frame_floats(1).front(), 1.5),
+          "浮点预览按 stored_frame 取帧");
 
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;

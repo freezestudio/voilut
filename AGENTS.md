@@ -64,7 +64,7 @@
 - 涉及窗宽窗位数值语义时，至少验证：自动窗、ROI 窗、拖动调窗、预设窗
   四条路径都能改变显示，且 VOI 两种公式的边界值正确。前四项与 VOI 已有 CTest 覆盖，
   先跑 `ctest --test-dir build --output-on-failure`（窗口模型 / TIFF / DICOM /
-  区域源 / 细节缓存共 7 个测试）；
+  区域源 / 细节缓存 / 多帧预览共 9 个测试）；
   涉及渲染时再用真实 TIFF/DICOM 图像跑一次 `./build/windower <图像>`。
 - 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，构建
   `voilut_model` + 3 个无依赖测试（window_model / detail_cache / detail_integration），
@@ -128,6 +128,12 @@
   切换帧只重传纹理并重算该帧统计/直方图，窗值保持不变（z-stack 对比）。
   不要把 `image->pixels` / `float_pixels` 当单帧传给 `compute_histogram` /
   `window_for_roi` / `pixel_at`。
+- 虚拟切片的帧预览：`RegionSource::preview_frame(max, frame)` 只把请求的一帧放进
+  `DecodedImage`，`DecodedImage::stored_frame` 记录该帧号；`frame_pixels(index)`
+  会自动按 `stored_frame` 偏移。`set_frame` 在 `region_source != nullptr` 时走
+  后台 `frame_future`（`poll_frame` 应用），不要假设预览 `pixels` 含全部帧。
+  帧预览与细节 `read_region` 共用 `AppState::region_mutex`，同一 `RegionSource`
+  上的调用必须串行。
 - 浮点 TIFF：`pixel_type = Float32`、数据在 `float_pixels`、`meta.is_float = true`。
   渲染用 `R32Uint` 纹理存 float 位模式，`WindowParams.value_type = 1`，WGSL 用
   `bitcast<f32>` 读取；mipmap 必须在 float 域平均后再按位上传。

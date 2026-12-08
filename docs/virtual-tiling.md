@@ -356,7 +356,10 @@ Phase 2 在此基础上加：
 - [x] GDCM `ImageRegionReader` 区域读取（元数据用 `ReadInformation`，不加载 PixelData）；
       未压缩与 GDCM 能按区域解码的压缩语法可用；预览暂用全量解码（≤ `kMaxDecodeBytes`）；
 - [x] 细节预取 25% 边距（小幅平移复用同一纹理）；
-- [x] 已在 20000×2000 未压缩 DICOM 上验证预览 1/5 + 放大后 256×256 细节；
+- [x] 演示：20000×2000 未压缩 DICOM 预览 1/5 + 放大后 256×256 细节；
+- [x] 多帧预览按帧加载：`RegionSource::preview_frame(max, frame)` 返回单帧预览，
+      `DecodedImage::stored_frame` 记录实际帧；切帧在后台线程完成并替换预览纹理，
+      旧帧细节缓存同步失效（TIFF 多页 / DICOM 多帧）；
 - [x] 多区域 LRU 缓存（4 层 2048² 纹理数组）+ 25% 预取边距；
       缓存策略抽到 `apps/detail_cache.h`，由 `detail_cache_test` 与
       `detail_integration_test`（命中不重复读取）覆盖；
