@@ -921,6 +921,22 @@ namespace voilut::app
 
     namespace
     {
+        /// @brief 单批细节请求上限：浮点 / HighBit 左对齐时降低并发内存峰值。
+        [[nodiscard]] uint32_t max_detail_batch(const AppState *state) noexcept
+        {
+            if (state->image != nullptr &&
+                state->image->pixel_type == voilut::DecodedImage::PixelType::Float32)
+            {
+                return 2;
+            }
+            if (state->region_source != nullptr &&
+                state->region_source->info().right_shift > 0)
+            {
+                return 1;
+            }
+            return DetailCache::kCapacity;
+        }
+
         /// @brief 把当前缓存中的有效层写进渲染器 uniform。
         void sync_detail_entries(AppState *state)
         {
@@ -1005,39 +1021,51 @@ namespace voilut::app
             state->detail_future.wait_for(std::chrono::seconds(0)) ==
                 std::future_status::ready)
         {
-            std::expected<voilut::PixelRegion, std::string> result;
+            DetailBatch results;
             try
             {
-                result = state->detail_future.get();
+                results = state->detail_future.get();
             }
             catch (const std::exception &error)
             {
-                result = std::unexpected(std::format("细节读取失败：{}", error.what()));
+                std::println("细节批量读取失败：{}", error.what());
             }
             catch (...)
             {
-                result = std::unexpected(std::string("细节读取失败：未知异常"));
+                std::println("细节批量读取失败：未知异常");
             }
             state->detail_inflight = false;
+
             const bool current = state->detail_request_generation == state->detail_generation &&
-                                 state->detail_request_frame == state->frame_index;
-            if (result && current && state->region_source != nullptr &&
+                                 state->detail_request_frame == state->frame_index &&
+                                 !state->loading;
+            if (current && state->region_source != nullptr && state->image != nullptr &&
                 state->renderer != nullptr)
             {
-                voilut::PixelRegion region = std::move(*result);
-                const int32_t layer = state->detail_cache.pick_layer();
                 const bool is_float =
                     state->image->pixel_type == voilut::DecodedImage::PixelType::Float32;
-                const auto uploaded =
-                    is_float
-                        ? state->renderer->upload_detail_float(
-                              static_cast<uint32_t>(layer), region.x, region.y, region.width,
-                              region.height, region.f32)
-                        : state->renderer->upload_detail(
-                              static_cast<uint32_t>(layer), region.x, region.y, region.width,
-                              region.height, region.u16);
-                if (uploaded)
+                for (auto &item : results)
                 {
+                    if (!item)
+                    {
+                        std::println("细节读取失败：{}", item.error());
+                        continue;
+                    }
+                    voilut::PixelRegion region = std::move(*item);
+                    const int32_t layer = state->detail_cache.pick_layer();
+                    const auto uploaded =
+                        is_float
+                            ? state->renderer->upload_detail_float(
+                                  static_cast<uint32_t>(layer), region.x, region.y, region.width,
+                                  region.height, region.f32)
+                            : state->renderer->upload_detail(
+                                  static_cast<uint32_t>(layer), region.x, region.y, region.width,
+                                  region.height, region.u16);
+                    if (!uploaded)
+                    {
+                        std::println("细节上传失败：{}", uploaded.error());
+                        continue;
+                    }
                     if (is_float)
                     {
                         state->detail_pixels_f32[static_cast<size_t>(layer)] =
@@ -1065,45 +1093,37 @@ namespace voilut::app
                                               ++state->detail_clock);
                     state->detail_loaded = rect;
                     state->detail_loaded_frame = state->frame_index;
-                    sync_detail_entries(state);
+                }
+                sync_detail_entries(state);
 
-                    // 大视口由多块组成：如果还有未覆盖的块，继续请求下一块。
-                    double vx0 = 0.0;
-                    double vy0 = 0.0;
-                    double vx1 = 0.0;
-                    double vy1 = 0.0;
-                    if (visible_source_rect(state, vx0, vy0, vx1, vy1))
+                // 批量上传完成后，如果缓存仍有空位且可见区域还有未覆盖瓦片，
+                // 再排一批（失败重试 / 12K 以上视口分多轮，受 4 层容量限制）。
+                double vx0 = 0.0;
+                double vy0 = 0.0;
+                double vx1 = 0.0;
+                double vy1 = 0.0;
+                if (visible_source_rect(state, vx0, vy0, vx1, vy1))
+                {
+                    std::array<DetailCacheEntry, DetailCache::kCapacity> cached{};
+                    const size_t cached_count =
+                        state->detail_cache.collect(state->frame_index, cached);
+                    if (cached_count < DetailCache::kCapacity)
                     {
-                        const double layer_size =
-                            static_cast<double>(voilut::ImageRenderer::kDetailLayerSize);
-                        std::array<DetailCacheEntry, DetailCache::kCapacity> cached{};
-                        const bool cache_full =
-                            state->detail_cache.collect(state->frame_index, cached) >=
-                            DetailCache::kCapacity;
-                        if (!cache_full &&
-                            (vx1 - vx0 > layer_size || vy1 - vy0 > layer_size) &&
-                            plan_detail_tile_request(
-                                state->detail_cache, state->image->meta.width,
-                                state->image->meta.height, vx0, vy0, vx1, vy1,
-                                state->frame_index, voilut::ImageRenderer::kDetailLayerSize))
+                        const auto next = plan_detail_tiles(
+                            state->detail_cache, state->image->meta.width,
+                            state->image->meta.height, vx0, vy0, vx1, vy1,
+                            state->frame_index, max_detail_batch(state),
+                            voilut::ImageRenderer::kDetailLayerSize);
+                        if (!next.empty())
                         {
                             state->detail_dirty = true;
                             state->detail_changed_at = now;
                         }
                     }
                 }
-                else
-                {
-                    std::println("细节上传失败：{}", uploaded.error());
-                }
-            }
-            else if (!result)
-            {
-                std::println("细节读取失败：{}", result.error());
             }
             glfwPostEmptyEvent();
         }
-
         if (state->region_source == nullptr || !state->detail_enabled || state->loading)
         {
             state->renderer->clear_detail();
@@ -1177,58 +1197,100 @@ namespace voilut::app
 
         const double layer_size = static_cast<double>(voilut::ImageRenderer::kDetailLayerSize);
         const bool large_viewport = (max_x - min_x) > layer_size || (max_y - min_y) > layer_size;
-        const auto planned =
-            large_viewport
-                ? plan_detail_tile_request(state->detail_cache, meta.width, meta.height, min_x,
-                                           min_y, max_x, max_y, state->frame_index,
-                                           voilut::ImageRenderer::kDetailLayerSize)
-                : plan_detail_request(state->detail_cache, meta.width, meta.height, min_x, min_y,
-                                      max_x, max_y, state->frame_index,
-                                      voilut::ImageRenderer::kDetailLayerSize);
-        if (!planned)
+        std::vector<voilut::Rect> requests;
+        if (large_viewport)
+        {
+            requests = plan_detail_tiles(state->detail_cache, meta.width, meta.height, min_x,
+                                         min_y, max_x, max_y, state->frame_index,
+                                         max_detail_batch(state),
+                                         voilut::ImageRenderer::kDetailLayerSize);
+        }
+        else
+        {
+            const auto planned = plan_detail_request(
+                state->detail_cache, meta.width, meta.height, min_x, min_y, max_x, max_y,
+                state->frame_index, voilut::ImageRenderer::kDetailLayerSize);
+            if (planned)
+            {
+                requests.push_back(*planned);
+            }
+        }
+        if (requests.empty())
         {
             state->detail_dirty = false;
             return;
         }
-        const voilut::Rect request = *planned;
 
         state->detail_dirty = false;
         ++state->detail_generation;
         state->detail_request_generation = state->detail_generation;
-        state->detail_request = request;
+        state->detail_request = requests.front();
         state->detail_request_frame = state->frame_index;
         state->detail_inflight = true;
-        auto source = state->region_source;
-        auto region_mutex = state->region_mutex;
+        const std::string path = state->current_path;
         GLFWwindow *window = state->window;
         const uint32_t frame = state->frame_index;
         try
         {
-            state->detail_future =
-                std::async(std::launch::async, [source, region_mutex, request, frame, window]() {
-                std::expected<voilut::PixelRegion, std::string> result;
-                try
-                {
-                    std::lock_guard<std::mutex> lock(*region_mutex);
-                    result = source->read_region(static_cast<uint32_t>(request.x),
-                                                 static_cast<uint32_t>(request.y),
-                                                 static_cast<uint32_t>(request.width),
-                                                 static_cast<uint32_t>(request.height), frame);
-                }
-                catch (const std::exception &error)
-                {
-                    result = std::unexpected(std::format("细节读取失败：{}", error.what()));
-                }
-                catch (...)
-                {
-                    result = std::unexpected(std::string("细节读取失败：未知异常"));
-                }
-                if (window != nullptr)
-                {
-                    glfwPostEmptyEvent();
-                }
-                return result;
-            });
+            state->detail_future = std::async(
+                std::launch::async, [path, requests, frame, window]() {
+                    DetailBatch results(requests.size());
+                    std::vector<std::future<std::expected<voilut::PixelRegion, std::string>>>
+                        futures;
+                    futures.reserve(requests.size());
+                    for (const voilut::Rect &request : requests)
+                    {
+                        futures.push_back(std::async(
+                            std::launch::async, [path, request, frame]()
+                                -> std::expected<voilut::PixelRegion, std::string> {
+                                try
+                                {
+                                    auto source = voilut::open_region_source(path);
+                                    if (!source)
+                                    {
+                                        return std::unexpected(source.error());
+                                    }
+                                    return (*source)->read_region(
+                                        static_cast<uint32_t>(request.x),
+                                        static_cast<uint32_t>(request.y),
+                                        static_cast<uint32_t>(request.width),
+                                        static_cast<uint32_t>(request.height), frame);
+                                }
+                                catch (const std::exception &error)
+                                {
+                                    return std::unexpected(
+                                        std::format("细节读取失败：{}", error.what()));
+                                }
+                                catch (...)
+                                {
+                                    return std::unexpected(
+                                        std::string("细节读取失败：未知异常"));
+                                }
+                            }));
+                    }
+                    for (size_t i = 0; i < futures.size(); ++i)
+                    {
+                        try
+                        {
+                            results[i] = futures[i].get();
+                        }
+                        catch (const std::exception &error)
+                        {
+                            results[i] =
+                                std::unexpected(std::format("细节读取失败：{}", error.what()));
+                        }
+                        catch (...)
+                        {
+                            results[i] =
+                                std::unexpected(std::string("细节读取失败：未知异常"));
+                        }
+                    }
+                    if (window != nullptr)
+                    {
+                        glfwPostEmptyEvent();
+                    }
+                    return results;
+                });
         }
         catch (const std::exception &error)
         {

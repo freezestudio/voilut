@@ -30,7 +30,7 @@ namespace
         CountingSource()
         {
             info_.width = 20000;
-            info_.height = 2000;
+            info_.height = 9000;
             info_.frame_count = 2;
             info_.sample_type = voilut::SampleType::UInt16;
             info_.bits_per_sample = 16;
@@ -96,6 +96,28 @@ namespace
             cache.store(layer, rect, frame, ++tick);
             return 1;
         }
+
+        uint32_t read_tiles_for_visible(double x0, double y0, double x1, double y1,
+                                        uint32_t frame)
+        {
+            const auto tiles = voilut::app::plan_detail_tiles(
+                cache, source.info().width, source.info().height, x0, y0, x1, y1, frame,
+                4, 4096);
+            for (const voilut::Rect &rect : tiles)
+            {
+                auto region = source.read_region(static_cast<uint32_t>(rect.x),
+                                                 static_cast<uint32_t>(rect.y),
+                                                 static_cast<uint32_t>(rect.width),
+                                                 static_cast<uint32_t>(rect.height), frame);
+                if (!region)
+                {
+                    continue;
+                }
+                const int32_t layer = cache.pick_layer();
+                cache.store(layer, rect, frame, ++tick);
+            }
+            return static_cast<uint32_t>(tiles.size());
+        }
     };
 } // namespace
 
@@ -147,6 +169,16 @@ int main()
     const int before = harness.source.reads;
     check(harness.read_for_visible(3000.0, 0.0, 4280.0, 720.0, 1) == 0, "已缓存区域不读取");
     check(harness.source.reads == before, "LRU 命中不产生额外读取");
+
+    std::printf("8) 8K 视口一次规划 4 块 4096²\n");
+    harness.cache.clear();
+    const int before_8k = harness.source.reads;
+    check(harness.read_tiles_for_visible(0.0, 0.0, 8192.0, 8192.0, 0) == 4,
+          "8K 视口一次规划并读取 4 块");
+    check(harness.source.reads == before_8k + 4, "RegionSource 被调用 4 次");
+    check(harness.read_tiles_for_visible(0.0, 0.0, 8192.0, 8192.0, 0) == 0,
+          "4 块覆盖后再次规划为空");
+    check(harness.source.reads == before_8k + 4, "覆盖后不重复读取");
 
     std::printf("\n%s（失败 %d 项）\n", g_failures == 0 ? "全部通过" : "存在失败", g_failures);
     return g_failures == 0 ? 0 : 1;

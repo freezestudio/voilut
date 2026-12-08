@@ -66,6 +66,9 @@ namespace voilut::app
         voilut::PreparedTexture prepared;
     };
 
+    /// @brief 一批细节区域读取结果（大视口并行读取多块）。
+    using DetailBatch = std::vector<std::expected<voilut::PixelRegion, std::string>>;
+
     /// @brief 应用整体状态（回调通过 GLFW 的 user pointer 获取它）。
     struct AppState
     {
@@ -165,7 +168,7 @@ namespace voilut::app
         std::shared_ptr<std::mutex> region_mutex = std::make_shared<std::mutex>();
         bool detail_enabled = true;                         ///< 用户是否启用 1:1 细节。
         bool detail_enabled_last = true;                    ///< 上一帧的启用状态（检测开关边沿）。
-        std::future<std::expected<voilut::PixelRegion, std::string>> detail_future;
+        std::future<DetailBatch> detail_future;
         bool detail_inflight = false;
         uint64_t detail_generation = 0;
         uint64_t detail_request_generation = 0;

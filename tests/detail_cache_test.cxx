@@ -107,7 +107,30 @@ int main()
                .has_value(),
           "四块覆盖 3840×2160 后不再请求");
 
-    std::printf("8) 细节像素下标（探针 1:1）\n");
+    std::printf("8) 8K 视口批量瓦片（4096²）\n");
+    cache.clear();
+    const auto batch = voilut::app::plan_detail_tiles(cache, 8192, 8192, 0.0, 0.0, 8192.0,
+                                                      8192.0, 0, 4, 4096);
+    check(batch.size() == 4, "8K 视口规划 4 块 4096² 瓦片");
+    check(batch.size() == 4 && batch[0].x == 0.0 && batch[0].y == 0.0 &&
+              batch[0].width == 4096.0 && batch[0].height == 4096.0,
+          "第一块 4096²");
+    check(batch.size() == 4 && batch[3].x == 4096.0 && batch[3].y == 4096.0,
+          "第四块位于右下角");
+    for (int32_t layer = 0; layer < 4; ++layer)
+    {
+        cache.store(layer, batch[static_cast<size_t>(layer)], 0,
+                    static_cast<uint64_t>(200 + layer));
+    }
+    check(voilut::app::plan_detail_tiles(cache, 8192, 8192, 0.0, 0.0, 8192.0, 8192.0, 0, 4,
+                                         4096)
+              .empty(),
+          "四块覆盖 8K 视口后不再请求");
+    const auto limited = voilut::app::plan_detail_tiles(cache, 8192, 8192, 0.0, 0.0, 8192.0,
+                                                        8192.0, 1, 2, 4096);
+    check(limited.size() == 2, "max_tiles 限制批量数量");
+
+    std::printf("9) 细节像素下标（探针 1:1）\n");
     const auto detail_rect = rect(100.0, 50.0, 4.0, 3.0);
     const auto inside = voilut::app::detail_pixel_index(detail_rect, 100.5, 52.9, 12);
     check(inside.has_value() && *inside == 8, "区域内小数坐标 → 行优先下标");

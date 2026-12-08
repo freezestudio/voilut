@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "image_model.h"
 
@@ -238,10 +239,75 @@ namespace voilut::app
         };
     }
 
+    /// @brief 规划一批未覆盖的细节瓦片（大视口并行读取用）。
+    /// @param cache 当前缓存。
+    /// @param image_width 原图宽。
+    /// @param image_height 原图高。
+    /// @param x0 可见区域左上 x（原图坐标）。
+    /// @param y0 可见区域左上 y。
+    /// @param x1 可见区域右下 x。
+    /// @param y1 可见区域右下 y。
+    /// @param frame 当前帧。
+    /// @param max_tiles 最多返回的瓦片数（通常为缓存容量）。
+    /// @param layer_size 细节纹理层边长（默认 2048）。
+    /// @return 未覆盖瓦片列表（按网格顺序，最多 max_tiles 个）。
+    [[nodiscard]] inline std::vector<voilut::Rect> plan_detail_tiles(
+        const DetailCache &cache, uint32_t image_width, uint32_t image_height, double x0,
+        double y0, double x1, double y1, uint32_t frame, uint32_t max_tiles,
+        uint32_t layer_size = 2048)
+    {
+        std::vector<voilut::Rect> tiles;
+        if (image_width == 0 || image_height == 0 || layer_size == 0 || max_tiles == 0)
+        {
+            return tiles;
+        }
+        x0 = std::clamp(x0, 0.0, static_cast<double>(image_width));
+        x1 = std::clamp(x1, 0.0, static_cast<double>(image_width));
+        y0 = std::clamp(y0, 0.0, static_cast<double>(image_height));
+        y1 = std::clamp(y1, 0.0, static_cast<double>(image_height));
+        if (x1 - x0 < 1.0 || y1 - y0 < 1.0)
+        {
+            return tiles;
+        }
+
+        const uint32_t tile = layer_size;
+        const uint32_t start_x = static_cast<uint32_t>(std::floor(x0 / tile)) * tile;
+        const uint32_t start_y = static_cast<uint32_t>(std::floor(y0 / tile)) * tile;
+        for (uint32_t ty = start_y; static_cast<double>(ty) < y1; ty += tile)
+        {
+            const uint32_t tile_height = std::min(tile, image_height - ty);
+            if (tile_height == 0)
+            {
+                break;
+            }
+            for (uint32_t tx = start_x; static_cast<double>(tx) < x1; tx += tile)
+            {
+                const uint32_t tile_width = std::min(tile, image_width - tx);
+                if (tile_width == 0)
+                {
+                    break;
+                }
+                if (!cache.covers(static_cast<double>(tx), static_cast<double>(ty),
+                                  static_cast<double>(tx + tile_width),
+                                  static_cast<double>(ty + tile_height), frame))
+                {
+                    tiles.push_back(voilut::Rect{
+                        .x = static_cast<double>(tx),
+                        .y = static_cast<double>(ty),
+                        .width = static_cast<double>(tile_width),
+                        .height = static_cast<double>(tile_height),
+                    });
+                    if (tiles.size() >= max_tiles)
+                    {
+                        return tiles;
+                    }
+                }
+            }
+        }
+        return tiles;
+    }
+
     /// @brief 为大视口规划下一块未覆盖的细节区域（按 layer_size 网格切分）。
-    /// @details 可见区域大于单层细节纹理时，`plan_detail_request` 的“中心 + 预取”
-    ///          只能覆盖其中一部分；这里按原图像素网格逐块请求，直到缓存覆盖整个
-    ///          可见区域（4 层缓存可覆盖 4K 视口的 2×2 块）。
     /// @param cache 当前缓存。
     /// @param image_width 原图宽。
     /// @param image_height 原图高。

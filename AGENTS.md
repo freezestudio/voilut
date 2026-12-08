@@ -132,8 +132,8 @@
   `DecodedImage`，`DecodedImage::stored_frame` 记录该帧号；`frame_pixels(index)`
   会自动按 `stored_frame` 偏移。`set_frame` 在 `region_source != nullptr` 时走
   后台 `frame_future`（`poll_frame` 应用），不要假设预览 `pixels` 含全部帧。
-  帧预览与细节 `read_region` 共用 `AppState::region_mutex`，同一 `RegionSource`
-  上的调用必须串行。
+  帧预览使用 `state->region_source` + `AppState::region_mutex` 串行；细节批量读取
+  为每块 `open_region_source` 独立打开，不共享同一 `RegionSource`。
 - 浮点 TIFF：`pixel_type = Float32`、数据在 `float_pixels`、`meta.is_float = true`。
   渲染用 `R32Uint` 纹理存 float 位模式，`WindowParams.value_type = 1`，WGSL 用
   `bitcast<f32>` 读取；mipmap 必须在 float 域平均后再按位上传。
@@ -147,20 +147,24 @@
 - 模态值：内部像素仍是存储域（有符号 +32768，uint16 纹理）；UI 的窗位/窗宽、探针、
   ROI 记录必须经 `ValueScale::to_modality` / `to_storage` / `width_to_*` 换算。
   `display_ratio` 与着色器继续使用存储域，不要混用。CT 的 RescaleType 会显示为 HU。
-- 细节纹理：group 2 是 **4 层 2048² 纹理数组**（R32Uint），`update_detail` 在视口
-  停止变化 120 ms 后后台 `read_region`，完成后选空层或 LRU 写入；`set_detail_entries`
-  把有效矩形/层号写进 uniform，shader 按 `source_size` 判断并采样。
+- 细节纹理：group 2 是 **4 层 4096² 纹理数组**（R32Uint，GPU 显存约 256 MB），
+  `update_detail` 在视口停止变化 120 ms 后按 `plan_detail_tiles` 批量并行
+  `read_region`（默认最多 4 块；浮点图像 2 块、HighBit 左对齐 1 块以限制内存峰值），
+  完成后选空层或 LRU 写入；`set_detail_entries` 把有效矩形/层号写进 uniform，
+  shader 按 `source_size` 判断并采样。
   按需渲染下 detail_dirty 时主循环必须用 `glfwWaitEventsTimeout`（否则阻塞在
   WaitEvents，防抖到期后不再触发）。
   缓存策略在 `apps/detail_cache.h`（不依赖 GPU），由 `detail_cache_test` 覆盖
-  选层/覆盖判断/按帧收集/LRU；`detail_integration_test` 用计数版 `RegionSource`
-  验证缓存命中时不再调用 `read_region`。改策略时先补测试再接 `update_detail`。
-- 大视口（可见区域 > 2048²）由 `plan_detail_tile_request` 按原图网格分块，
-  一次加载一块、最多 4 层联合覆盖 4K 的 2×2；不要退回“只请求中心一块”。
-  细节上传成功后把像素移入 `AppState::detail_pixels_u16/f32`，探针优先用
-  `detail_pixel_index` 读 1:1 值；清图/换帧时同步清理这些 CPU 副本。
+  选层/覆盖判断/按帧收集/LRU/批量瓦片；`detail_integration_test` 用计数版
+  `RegionSource` 验证缓存命中时不再调用 `read_region`。改策略时先补测试再接
+  `update_detail`。
+- 大视口（可见区域 > 4096²）由 `plan_detail_tiles` 按原图 4096² 网格分批，
+  一批最多 4 块，可覆盖 8K 视口的 2×2；不要退回“只请求中心一块”。
+  每块在独立线程中用新打开的 `RegionSource` 读取（不共享状态），上传成功后把
+  像素移入 `AppState::detail_pixels_u16/f32`，探针优先用 `detail_pixel_index`
+  读 1:1 值；清图/换帧时同步清理这些 CPU 副本。
 - 着色器 `sample_detail` 必须按 `rect.zw`（实际上传区域）换算纹素坐标，
-  不能用 `textureDimensions(detail, 0)` 的 2048² 层尺寸。
+  不能用 `textureDimensions(detail, 0)` 的 4096² 层尺寸。
 - 大图预览路径：`DecodedImage.meta.width/height` 是**原图逻辑尺寸**，
   `preview_width/height` 是纹理尺寸（0 表示两者相同）；像素索引用
   `texture_width()/texture_height()`，不要用 `meta.width` 索引 `pixels`。

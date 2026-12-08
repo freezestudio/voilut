@@ -146,8 +146,8 @@ dumpbin /nologo /dependents dist\windower.exe
 | 5.9 | 菜单「视图 → 高分辨率细节」取消勾选 | 细节关闭；重新勾选后缓存区域恢复 |
 | 5.10 | 切换到另一张大图再回来 | 旧缓存清空；新图重新请求细节 |
 
-> 细节纹理数组为 4×2048²；若 D3D12 驱动对 `texture_2d_array` 或 2048² 有异常，
-> 日志会出现 Dawn validation error。记录完整日志。
+> 细节纹理数组为 4×4096²（约 256 MB）；若 D3D12 驱动对 `texture_2d_array`
+> 或 4096² 有异常，日志会出现 Dawn validation error。记录完整日志。
 
 ---
 

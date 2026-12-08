@@ -134,7 +134,8 @@ namespace voilut
         /// @brief 细节数组的层数。
         static constexpr uint32_t kDetailLayerCount = 4;
         /// @brief 每层细节纹理的边长（× 层数决定显存）。
-        static constexpr uint32_t kDetailLayerSize = 2048;
+        /// @details 4 层 4096² 可覆盖 8K 视口的 2×2（GPU 显存约 256 MB）。
+        static constexpr uint32_t kDetailLayerSize = 4096;
 
         /// @brief 上传 1:1 细节区域到指定层（16 位）。
         /// @param layer 纹理数组层号（0..kDetailLayerCount-1）。
