@@ -19,6 +19,7 @@
 #include "image_model.h"
 #include "orientation.h"
 #include "region_source.h"
+#include "texture_prepare.h"
 #include "viewport.h"
 
 struct GLFWwindow;
@@ -53,6 +54,8 @@ namespace voilut::app
         std::shared_ptr<voilut::RegionSource> source;
         /// 首帧显示直方图（在解码线程算好，避免主线程再遍历整幅图）。
         voilut::Histogram histogram;
+        /// 已完成的降采样 / mipmap 预处理（在解码线程生成）。
+        voilut::PreparedTexture prepared;
     };
 
     /// @brief 后台帧预览结果：单帧图像 + 该帧显示直方图。
@@ -60,6 +63,7 @@ namespace voilut::app
     {
         voilut::DecodedImage image;
         voilut::Histogram histogram;
+        voilut::PreparedTexture prepared;
     };
 
     /// @brief 应用整体状态（回调通过 GLFW 的 user pointer 获取它）。

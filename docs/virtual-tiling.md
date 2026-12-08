@@ -360,6 +360,8 @@ Phase 2 在此基础上加：
 - [x] 多帧预览按帧加载：`RegionSource::preview_frame(max, frame)` 返回单帧预览，
       `DecodedImage::stored_frame` 记录实际帧；切帧在后台线程完成并替换预览纹理，
       旧帧细节缓存同步失效（TIFF 多页 / DICOM 多帧）；
+- [x] 降采样 / 8 位收窄 / mipmap 预处理移到 `voilut_model`（`texture_prepare`），
+      首帧与帧预览在后台线程生成 `PreparedTexture`，主线程只做 GPU 纹理写入；
 - [x] 多区域 LRU 缓存（4 层 2048² 纹理数组）+ 25% 预取边距；
       缓存策略抽到 `apps/detail_cache.h`，由 `detail_cache_test` 与
       `detail_integration_test`（命中不重复读取）覆盖；

@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "app_state.h"
+#include "texture_prepare.h"
 
 namespace voilut::app
 {
@@ -40,7 +41,8 @@ namespace voilut::app
     void update_window_title(AppState *state);
     void apply_image(AppState *state, voilut::DecodedImage image, const std::string &path,
                      std::shared_ptr<voilut::RegionSource> source = {},
-                     std::optional<voilut::Histogram> histogram = std::nullopt);
+                     std::optional<voilut::Histogram> histogram = std::nullopt,
+                     voilut::PreparedTexture prepared = {});
     void set_frame(AppState *state, uint32_t frame);
     /// @brief 主循环每帧调用：应用已完成的后台帧预览。
     void poll_frame(AppState *state);

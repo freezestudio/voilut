@@ -48,6 +48,10 @@
   流式预览按帧取值；`region_source_test` 增加多页 TIFF 的 `preview_frame` 覆盖。
 - 首帧与切帧的显示直方图改在后台解码 / 帧预览线程计算，主线程不再为每张图
   额外遍历一遍像素。
+- 新增 `texture_prepare`（`voilut_model`）：降采样、8 位收窄与完整 mipmap 链
+  在后台线程生成 `PreparedTexture`；首帧与帧预览只做 GPU 纹理写入，主线程不再
+  执行 CPU mipmap 生成。
+- `texture_prepare_test` 覆盖全分辨率 / 降采样 / 8 位收窄 / 浮点 / 预览数据路径。
 - `dicom_decode_test`：用合成 fixture 覆盖全量解码、窗值/Rescale、
   DICOM 区域读取与预览。
 - `detail_cache_test` 覆盖请求区域尺寸（1600×900 等非 2048² 的情况）。

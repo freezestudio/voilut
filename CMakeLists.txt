@@ -80,6 +80,7 @@ option(VOILUT_MODEL_ONLY "只构建 voilut_model 与单元测试（无 Dawn/GDCM
 
 add_library(voilut_model STATIC
   imaging/src/image_model.cxx
+  imaging/src/texture_prepare.cxx
 )
 target_include_directories(voilut_model PUBLIC imaging/include)
 target_compile_options(voilut_model PRIVATE ${PROJECT_WARNINGS})
@@ -90,6 +91,11 @@ if(BUILD_TESTING)
   target_link_libraries(window_model_test PRIVATE voilut_model)
   target_compile_options(window_model_test PRIVATE ${PROJECT_WARNINGS})
   add_test(NAME window_model_test COMMAND window_model_test)
+
+  add_executable(texture_prepare_test tests/texture_prepare_test.cxx)
+  target_link_libraries(texture_prepare_test PRIVATE voilut_model)
+  target_compile_options(texture_prepare_test PRIVATE ${PROJECT_WARNINGS})
+  add_test(NAME texture_prepare_test COMMAND texture_prepare_test)
 
   # 这两个测试只依赖头文件（detail_cache.h / region_source.h），
   # 放在 model-only 返回之前，保证无 Dawn/GDCM/libtiff 的 CI 也能编译。

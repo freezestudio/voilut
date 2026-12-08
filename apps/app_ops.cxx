@@ -9,11 +9,13 @@
 #include <cmath>
 #include <exception>
 #include <format>
+#include <mutex>
 #include <print>
 #include <utility>
 
 #include <GLFW/glfw3.h>
 
+#include "context.h"
 #include "image_model.h"
 #include "image_renderer.h"
 #include "orientation.h"
@@ -421,7 +423,8 @@ namespace voilut::app
     /// @brief 把解码结果应用到状态与渲染器。
     void apply_image(AppState *state, voilut::DecodedImage image, const std::string &path,
                      std::shared_ptr<voilut::RegionSource> source,
-                     std::optional<voilut::Histogram> histogram)
+                     std::optional<voilut::Histogram> histogram,
+                     voilut::PreparedTexture prepared)
     {
         // 先保存上一张的窗值。
         if (state->remember_window && state->image != nullptr && !state->current_path.empty())
@@ -433,7 +436,16 @@ namespace voilut::app
         const uint32_t initial_frame = image.stored_frame;
         if (state->renderer != nullptr)
         {
-            if (auto uploaded = upload_frame(*state->renderer, image, initial_frame); !uploaded)
+            std::expected<void, std::string> uploaded;
+            if (!prepared.levels.empty())
+            {
+                uploaded = state->renderer->upload_prepared(prepared);
+            }
+            else
+            {
+                uploaded = upload_frame(*state->renderer, image, initial_frame);
+            }
+            if (!uploaded)
             {
                 report_error(state, uploaded.error());
                 return;
@@ -566,10 +578,13 @@ namespace voilut::app
             auto source = state->region_source;
             auto region_mutex = state->region_mutex;
             GLFWwindow *window = state->window;
+            const uint32_t max_texture_dimension =
+                state->context != nullptr ? state->context->max_texture_dimension : 8192;
             try
             {
                 state->frame_future = std::async(
-                    std::launch::async, [source, region_mutex, frame, window]() {
+                    std::launch::async,
+                    [source, region_mutex, frame, window, max_texture_dimension]() {
                         std::expected<FrameLoadResult, std::string> result;
                         try
                         {
@@ -583,8 +598,20 @@ namespace voilut::app
                             {
                                 voilut::Histogram histogram =
                                     compute_frame_histogram(*image, image->stored_frame);
-                                result = FrameLoadResult{.image = std::move(*image),
-                                                         .histogram = std::move(histogram)};
+                                auto prepared = voilut::prepare_decoded_image(
+                                    *image, image->stored_frame, max_texture_dimension);
+                                if (!prepared)
+                                {
+                                    result = std::unexpected(prepared.error());
+                                }
+                                else
+                                {
+                                    result = FrameLoadResult{
+                                        .image = std::move(*image),
+                                        .histogram = std::move(histogram),
+                                        .prepared = std::move(*prepared),
+                                    };
+                                }
                             }
                         }
                         catch (const std::exception &error)
@@ -722,8 +749,18 @@ namespace voilut::app
         {
             voilut::DecodedImage image = std::move(result->image);
             voilut::Histogram histogram = std::move(result->histogram);
+            voilut::PreparedTexture prepared = std::move(result->prepared);
             const uint32_t frame = image.stored_frame;
-            if (auto uploaded = upload_frame(*state->renderer, image, frame); !uploaded)
+            std::expected<void, std::string> uploaded;
+            if (!prepared.levels.empty())
+            {
+                uploaded = state->renderer->upload_prepared(prepared);
+            }
+            else
+            {
+                uploaded = upload_frame(*state->renderer, image, frame);
+            }
+            if (!uploaded)
             {
                 report_error(state, uploaded.error());
             }

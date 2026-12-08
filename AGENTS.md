@@ -64,10 +64,10 @@
 - 涉及窗宽窗位数值语义时，至少验证：自动窗、ROI 窗、拖动调窗、预设窗
   四条路径都能改变显示，且 VOI 两种公式的边界值正确。前四项与 VOI 已有 CTest 覆盖，
   先跑 `ctest --test-dir build --output-on-failure`（窗口模型 / TIFF / DICOM /
-  区域源 / 细节缓存 / 多帧预览共 9 个测试）；
+  区域源 / 细节缓存 / 多帧预览共 10 个测试）；
   涉及渲染时再用真实 TIFF/DICOM 图像跑一次 `./build/windower <图像>`。
 - 无依赖环境（CI）用 `cmake -B build -DVOILUT_MODEL_ONLY=ON`，构建
-  `voilut_model` + 3 个无依赖测试（window_model / detail_cache / detail_integration），
+  `voilut_model` + 4 个无依赖测试（window_model / texture_prepare / detail_cache / detail_integration），
   秒级完成。
 - 纯计算逻辑一律放进 `voilut_model`（`imaging/src/image_model.cxx`），
   不要依赖 Dawn / 窗口系统，以便无 GPU 环境下测试。
@@ -137,6 +137,10 @@
 - 浮点 TIFF：`pixel_type = Float32`、数据在 `float_pixels`、`meta.is_float = true`。
   渲染用 `R32Uint` 纹理存 float 位模式，`WindowParams.value_type = 1`，WGSL 用
   `bitcast<f32>` 读取；mipmap 必须在 float 域平均后再按位上传。
+- 纹理预处理（降采样 / 8 位收窄 / mipmap）在 `imaging/src/texture_prepare.cxx`
+  （`voilut_model` 内，可无 GPU 测试）。首帧与帧预览在后台线程生成
+  `PreparedTexture`，渲染器只调用 `upload_prepared` 逐层写入；不要在
+  `ImageRenderer::upload` 路径里重新实现 CPU mipmap（会退回主线程卡顿）。
 - 解码在后台线程：`start_load` 启动 `std::async`，主循环每帧 `poll_load` 取结果，
   只有主线程做 GPU 上传。不要在主线程直接调用 `decode_image`（启动首图也已异步）。
   加载期间翻页会排队（`pending_index`），完成后自动加载。

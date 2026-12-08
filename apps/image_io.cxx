@@ -72,11 +72,18 @@ namespace voilut::app
                             voilut::DecodedImage image = std::move(preview.value());
                             voilut::Histogram histogram =
                                 compute_frame_histogram(image, image.stored_frame);
+                            auto prepared = voilut::prepare_decoded_image(
+                                image, image.stored_frame, max_texture_dimension);
+                            if (!prepared)
+                            {
+                                return std::unexpected(prepared.error());
+                            }
                             return LoadedImage{
                                 .image = std::move(image),
                                 .source = std::shared_ptr<voilut::RegionSource>(
                                     std::move(*source)),
                                 .histogram = std::move(histogram),
+                                .prepared = std::move(*prepared),
                             };
                         }
                         if (total_bytes > voilut::kMaxDecodeBytes)
@@ -94,9 +101,16 @@ namespace voilut::app
             }
             voilut::DecodedImage image = std::move(decoded.value());
             voilut::Histogram histogram = compute_frame_histogram(image, 0);
+            auto prepared =
+                voilut::prepare_decoded_image(image, 0, max_texture_dimension);
+            if (!prepared)
+            {
+                return std::unexpected(prepared.error());
+            }
             return LoadedImage{.image = std::move(image),
                                .source = {},
-                               .histogram = std::move(histogram)};
+                               .histogram = std::move(histogram),
+                               .prepared = std::move(*prepared)};
         }
     } // namespace
 
@@ -192,7 +206,8 @@ namespace voilut::app
         if (result)
         {
             apply_image(state, std::move(result->image), state->load_path,
-                        std::move(result->source), std::move(result->histogram));
+                        std::move(result->source), std::move(result->histogram),
+                        std::move(result->prepared));
         }
         else
         {

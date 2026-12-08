@@ -16,6 +16,7 @@
 
 #include "image_model.h"
 #include "orientation.h"
+#include "texture_prepare.h"
 #include "viewport.h"
 
 namespace voilut
@@ -107,6 +108,12 @@ namespace voilut
         std::expected<void, std::string> upload_float(
             uint32_t image_width, uint32_t image_height, std::span<const float> pixels,
             std::optional<std::pair<uint32_t, uint32_t>> data_size = std::nullopt);
+
+        /// @brief 上传 CPU 预处理好的纹理（含完整 mipmap 链）。
+        /// @details 只做 GPU 纹理创建与各层 `WriteTexture`，降采样 / mipmap 已在
+        ///          `prepare_texture_*` 中完成，可在后台线程调用。
+        [[nodiscard("upload_prepared 必须检查返回值")]]
+        std::expected<void, std::string> upload_prepared(const PreparedTexture &prepared);
 
         /// @brief 当前纹理的降采样倍数（1 = 原始分辨率，>1 = 预览）。
         [[nodiscard]] uint32_t preview_scale() const noexcept { return preview_scale_; }

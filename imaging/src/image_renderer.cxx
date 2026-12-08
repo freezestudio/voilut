@@ -8,10 +8,12 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <new>
 #include <vector>
 
 #include "context.h"
 #include "shader_loader.h"
+#include "texture_prepare.h"
 
 namespace voilut
 {
@@ -30,242 +32,6 @@ namespace voilut
         /// @brief 顶点步长：pos.xy + uv.xy = 4 个 float。
         constexpr uint64_t kVertexStride = sizeof(float) * 4;
 
-        /// @brief mipmap 层数：一直降采样到 1×1（供缩小显示时按 LOD 采样）。
-        uint32_t mip_level_count(uint32_t width, uint32_t height) noexcept
-        {
-            uint32_t levels = 1;
-            for (uint32_t size = std::max(width, height); size > 1; size /= 2)
-            {
-                ++levels;
-            }
-            return levels;
-        }
-
-        /// @brief 2×2 盒式滤波降采样（边缘重复采样，避免越界）。
-        /// @param src 源像素。
-        /// @param src_width 源宽。
-        /// @param src_height 源高。
-        /// @param out_width 输出宽（`max(1, src_width/2)`）。
-        /// @param out_height 输出高。
-        /// @return 降采样后的像素。
-        std::vector<uint16_t> downsample_2x2(std::span<const uint16_t> src, uint32_t src_width,
-                                             uint32_t src_height, uint32_t &out_width,
-                                             uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / 2);
-            out_height = std::max(1u, src_height / 2);
-            std::vector<uint16_t> dst(static_cast<size_t>(out_width) * out_height);
-            for (uint32_t y = 0; y < out_height; ++y)
-            {
-                const uint32_t y0 = std::min(y * 2, src_height - 1);
-                const uint32_t y1 = std::min(y * 2 + 1, src_height - 1);
-                for (uint32_t x = 0; x < out_width; ++x)
-                {
-                    const uint32_t x0 = std::min(x * 2, src_width - 1);
-                    const uint32_t x1 = std::min(x * 2 + 1, src_width - 1);
-                    const uint32_t sum = src[static_cast<size_t>(y0) * src_width + x0] +
-                                         src[static_cast<size_t>(y0) * src_width + x1] +
-                                         src[static_cast<size_t>(y1) * src_width + x0] +
-                                         src[static_cast<size_t>(y1) * src_width + x1];
-                    // +2 实现四舍五入；和最大 4×65535，不会溢出 uint32。
-                    dst[static_cast<size_t>(y) * out_width + x] =
-                        static_cast<uint16_t>((sum + 2) / 4);
-                }
-            }
-            return dst;
-        }
-
-        /// @brief 浮点版本的 2×2 盒式滤波（在 float 域平均，而不是按位平均）。
-        std::vector<float> downsample_2x2_float(std::span<const float> src, uint32_t src_width,
-                                                uint32_t src_height, uint32_t &out_width,
-                                                uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / 2);
-            out_height = std::max(1u, src_height / 2);
-            std::vector<float> dst(static_cast<size_t>(out_width) * out_height);
-            for (uint32_t y = 0; y < out_height; ++y)
-            {
-                const uint32_t y0 = std::min(y * 2, src_height - 1);
-                const uint32_t y1 = std::min(y * 2 + 1, src_height - 1);
-                for (uint32_t x = 0; x < out_width; ++x)
-                {
-                    const uint32_t x0 = std::min(x * 2, src_width - 1);
-                    const uint32_t x1 = std::min(x * 2 + 1, src_width - 1);
-                    const float sum = src[static_cast<size_t>(y0) * src_width + x0] +
-                                      src[static_cast<size_t>(y0) * src_width + x1] +
-                                      src[static_cast<size_t>(y1) * src_width + x0] +
-                                      src[static_cast<size_t>(y1) * src_width + x1];
-                    dst[static_cast<size_t>(y) * out_width + x] = sum / 4.0f;
-                }
-            }
-            return dst;
-        }
-
-        /// @brief 按整数倍做盒式降采样（用于超过纹理上限的大图预览）。
-        /// @param src 源像素。
-        /// @param src_width 源宽。
-        /// @param src_height 源高。
-        /// @param factor 降采样倍数（≥ 2）。
-        /// @param out_width 输出宽（`max(1, src_width/factor)`）。
-        /// @param out_height 输出高。
-        std::vector<uint16_t> downsample_u16(std::span<const uint16_t> src, uint32_t src_width,
-                                             uint32_t src_height, uint32_t factor,
-                                             uint32_t &out_width, uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / factor);
-            out_height = std::max(1u, src_height / factor);
-            std::vector<uint16_t> dst(static_cast<size_t>(out_width) * out_height);
-            std::vector<uint64_t> sums(out_width);
-            for (uint32_t oy = 0; oy < out_height; ++oy)
-            {
-                std::fill(sums.begin(), sums.end(), 0);
-                const uint32_t y0 = oy * factor;
-                const uint32_t y1 = std::min(y0 + factor, src_height);
-                for (uint32_t y = y0; y < y1; ++y)
-                {
-                    const uint16_t *row = src.data() + static_cast<size_t>(y) * src_width;
-                    for (uint32_t ox = 0; ox < out_width; ++ox)
-                    {
-                        const uint32_t x0 = ox * factor;
-                        const uint32_t x1 = std::min(x0 + factor, src_width);
-                        uint64_t sum = 0;
-                        for (uint32_t x = x0; x < x1; ++x)
-                        {
-                            sum += row[x];
-                        }
-                        sums[ox] += sum;
-                    }
-                }
-                for (uint32_t ox = 0; ox < out_width; ++ox)
-                {
-                    const uint32_t x0 = ox * factor;
-                    const uint32_t x1 = std::min(x0 + factor, src_width);
-                    const uint64_t count = static_cast<uint64_t>(y1 - y0) * (x1 - x0);
-                    dst[static_cast<size_t>(oy) * out_width + ox] =
-                        static_cast<uint16_t>((sums[ox] + count / 2) / count);
-                }
-            }
-            return dst;
-        }
-
-        /// @brief 把 uint16 容器中的 8 位像素收窄到 uint8（越界值钳制到 255）。
-        void narrow_u8(std::span<const uint16_t> src, std::span<uint8_t> dst)
-        {
-            const size_t count = std::min(src.size(), dst.size());
-            for (size_t i = 0; i < count; ++i)
-            {
-                dst[i] = static_cast<uint8_t>(std::min<uint16_t>(src[i], 255));
-            }
-        }
-
-        /// @brief 8 位版本的整数倍盒式降采样（用于超过纹理上限的大图预览）。
-        std::vector<uint8_t> downsample_u8(std::span<const uint16_t> src, uint32_t src_width,
-                                           uint32_t src_height, uint32_t factor,
-                                           uint32_t &out_width, uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / factor);
-            out_height = std::max(1u, src_height / factor);
-            std::vector<uint8_t> dst(static_cast<size_t>(out_width) * out_height);
-            std::vector<uint64_t> sums(out_width);
-            for (uint32_t oy = 0; oy < out_height; ++oy)
-            {
-                std::fill(sums.begin(), sums.end(), 0);
-                const uint32_t y0 = oy * factor;
-                const uint32_t y1 = std::min(y0 + factor, src_height);
-                for (uint32_t y = y0; y < y1; ++y)
-                {
-                    const uint16_t *row = src.data() + static_cast<size_t>(y) * src_width;
-                    for (uint32_t ox = 0; ox < out_width; ++ox)
-                    {
-                        const uint32_t x0 = ox * factor;
-                        const uint32_t x1 = std::min(x0 + factor, src_width);
-                        uint64_t sum = 0;
-                        for (uint32_t x = x0; x < x1; ++x)
-                        {
-                            sum += std::min<uint16_t>(row[x], 255);
-                        }
-                        sums[ox] += sum;
-                    }
-                }
-                for (uint32_t ox = 0; ox < out_width; ++ox)
-                {
-                    const uint32_t x0 = ox * factor;
-                    const uint32_t x1 = std::min(x0 + factor, src_width);
-                    const uint64_t count = static_cast<uint64_t>(y1 - y0) * (x1 - x0);
-                    dst[static_cast<size_t>(oy) * out_width + ox] = static_cast<uint8_t>(
-                        std::min<uint64_t>((sums[ox] + count / 2) / count, 255));
-                }
-            }
-            return dst;
-        }
-
-        /// @brief 8 位版本的 2×2 盒式滤波降采样（mipmap）。
-        std::vector<uint8_t> downsample_2x2_u8(std::span<const uint8_t> src, uint32_t src_width,
-                                               uint32_t src_height, uint32_t &out_width,
-                                               uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / 2);
-            out_height = std::max(1u, src_height / 2);
-            std::vector<uint8_t> dst(static_cast<size_t>(out_width) * out_height);
-            for (uint32_t y = 0; y < out_height; ++y)
-            {
-                const uint32_t y0 = std::min(y * 2, src_height - 1);
-                const uint32_t y1 = std::min(y * 2 + 1, src_height - 1);
-                for (uint32_t x = 0; x < out_width; ++x)
-                {
-                    const uint32_t x0 = std::min(x * 2, src_width - 1);
-                    const uint32_t x1 = std::min(x * 2 + 1, src_width - 1);
-                    const uint32_t sum = src[static_cast<size_t>(y0) * src_width + x0] +
-                                         src[static_cast<size_t>(y0) * src_width + x1] +
-                                         src[static_cast<size_t>(y1) * src_width + x0] +
-                                         src[static_cast<size_t>(y1) * src_width + x1];
-                    dst[static_cast<size_t>(y) * out_width + x] =
-                        static_cast<uint8_t>((sum + 2) / 4);
-                }
-            }
-            return dst;
-        }
-
-        /// @brief 浮点版本的整数倍盒式降采样。
-        std::vector<float> downsample_f32(std::span<const float> src, uint32_t src_width,
-                                          uint32_t src_height, uint32_t factor,
-                                          uint32_t &out_width, uint32_t &out_height)
-        {
-            out_width = std::max(1u, src_width / factor);
-            out_height = std::max(1u, src_height / factor);
-            std::vector<float> dst(static_cast<size_t>(out_width) * out_height);
-            std::vector<double> sums(out_width);
-            for (uint32_t oy = 0; oy < out_height; ++oy)
-            {
-                std::fill(sums.begin(), sums.end(), 0.0);
-                const uint32_t y0 = oy * factor;
-                const uint32_t y1 = std::min(y0 + factor, src_height);
-                for (uint32_t y = y0; y < y1; ++y)
-                {
-                    const float *row = src.data() + static_cast<size_t>(y) * src_width;
-                    for (uint32_t ox = 0; ox < out_width; ++ox)
-                    {
-                        const uint32_t x0 = ox * factor;
-                        const uint32_t x1 = std::min(x0 + factor, src_width);
-                        double sum = 0.0;
-                        for (uint32_t x = x0; x < x1; ++x)
-                        {
-                            sum += row[x];
-                        }
-                        sums[ox] += sum;
-                    }
-                }
-                for (uint32_t ox = 0; ox < out_width; ++ox)
-                {
-                    const uint32_t x0 = ox * factor;
-                    const uint32_t x1 = std::min(x0 + factor, src_width);
-                    const double count = static_cast<double>(y1 - y0) * (x1 - x0);
-                    dst[static_cast<size_t>(oy) * out_width + ox] =
-                        static_cast<float>(sums[ox] / count);
-                }
-            }
-            return dst;
-        }
     } // namespace
 
     ImageRenderer::ImageRenderer(Context &context) : context_(context) {}
@@ -364,108 +130,53 @@ namespace voilut
         uint32_t image_width, uint32_t image_height, std::span<const uint16_t> pixels,
         std::optional<std::pair<uint32_t, uint32_t>> data_size, uint32_t bits_per_sample)
     {
-        if (image_width == 0 || image_height == 0)
+        auto prepared = prepare_texture_u16(image_width, image_height, pixels, data_size,
+                                            bits_per_sample, context_.max_texture_dimension);
+        if (!prepared)
         {
-            return std::unexpected(std::string("图像尺寸为 0"));
+            return std::unexpected(prepared.error());
         }
-        // 8 位无符号像素收窄到 R8Uint；12 / 16 位继续用 R16Uint（整数纹理只有 8/16 两种）。
-        const bool use_u8 = bits_per_sample > 0 && bits_per_sample <= 8;
+        return upload_prepared(*prepared);
+    }
 
-        // 先完成所有校验与新纹理构建，全部成功后再提交成员，失败时保留当前图像。
-        uint32_t new_preview_scale = 1;
-
-        // 设备上限由 Context 请求（Dawn 默认只给 8192，科研图像很容易超）。
-        // data_size 有值时表示调用方已给出预览纹理尺寸（虚拟切片路径）；
-        // 否则对超过上限的图像按整数倍盒式滤波降采样。
-        std::span<const uint16_t> upload_pixels = pixels;
-        std::vector<uint16_t> reduced;
-        std::vector<uint8_t> upload_u8;
-        uint32_t tex_width = image_width;
-        uint32_t tex_height = image_height;
-        if (data_size)
+    std::expected<void, std::string>
+    ImageRenderer::upload_prepared(const PreparedTexture &prepared)
+    {
+        if (prepared.levels.empty() || prepared.width == 0 || prepared.height == 0)
         {
-            tex_width = data_size->first;
-            tex_height = data_size->second;
-            if (tex_width == 0 || tex_height == 0 ||
-                tex_width > context_.max_texture_dimension ||
-                tex_height > context_.max_texture_dimension)
-            {
-                return std::unexpected(std::format(
-                    "预览纹理尺寸 {}×{} 非法（上限 {}）", tex_width, tex_height,
-                    context_.max_texture_dimension));
-            }
-            if (pixels.size() < static_cast<size_t>(tex_width) * tex_height)
-            {
-                return std::unexpected(std::string("预览像素数据长度不足"));
-            }
-            new_preview_scale = std::max(
-                1u, static_cast<uint32_t>(std::lround(
-                        static_cast<double>(image_width) / tex_width)));
-            if (use_u8)
-            {
-                try
-                {
-                    upload_u8.resize(static_cast<size_t>(tex_width) * tex_height);
-                }
-                catch (const std::bad_alloc &)
-                {
-                    return std::unexpected(std::string("内存不足：生成 8 位纹理数据时分配失败"));
-                }
-                narrow_u8(upload_pixels, upload_u8);
-            }
+            return std::unexpected(std::string("预处理纹理为空"));
         }
-        else
+        if (prepared.width > context_.max_texture_dimension ||
+            prepared.height > context_.max_texture_dimension)
         {
-            if (pixels.size() < static_cast<size_t>(image_width) * image_height)
-            {
-                return std::unexpected(std::string("像素数据长度不足"));
-            }
-            try
-            {
-                if (image_width > context_.max_texture_dimension ||
-                    image_height > context_.max_texture_dimension)
-                {
-                    const uint32_t factor = std::max(
-                        (image_width + context_.max_texture_dimension - 1) /
-                            context_.max_texture_dimension,
-                        (image_height + context_.max_texture_dimension - 1) /
-                            context_.max_texture_dimension);
-                    uint32_t reduced_width = 1;
-                    uint32_t reduced_height = 1;
-                    if (use_u8)
-                    {
-                        upload_u8 = downsample_u8(pixels, image_width, image_height, factor,
-                                                  reduced_width, reduced_height);
-                    }
-                    else
-                    {
-                        reduced = downsample_u16(pixels, image_width, image_height, factor,
-                                                 reduced_width, reduced_height);
-                        upload_pixels = reduced;
-                    }
-                    tex_width = reduced_width;
-                    tex_height = reduced_height;
-                    new_preview_scale = factor;
-                }
-                else if (use_u8)
-                {
-                    upload_u8.resize(static_cast<size_t>(tex_width) * tex_height);
-                    narrow_u8(upload_pixels, upload_u8);
-                }
-            }
-            catch (const std::bad_alloc &)
-            {
-                return std::unexpected(std::string("内存不足：生成大图预览时分配失败"));
-            }
+            return std::unexpected(std::format("纹理尺寸 {}×{} 超过设备上限 {}", prepared.width,
+                                               prepared.height,
+                                               context_.max_texture_dimension));
         }
 
-        const uint32_t level_count = mip_level_count(tex_width, tex_height);
+        wgpu::TextureFormat format = kImageFormat;
+        switch (prepared.type)
+        {
+        case TextureDataType::U8:
+            format = kImage8Format;
+            break;
+        case TextureDataType::U16:
+            format = kImageFormat;
+            break;
+        case TextureDataType::F32:
+            format = kFloatImageFormat;
+            break;
+        }
+
+        const uint32_t bytes_per_pixel = prepared.bytes_per_pixel();
         wgpu::TextureDescriptor texDesc{
             .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
             .dimension = wgpu::TextureDimension::e2D,
-            .size = {.width = tex_width, .height = tex_height, .depthOrArrayLayers = 1},
-            .format = use_u8 ? kImage8Format : kImageFormat,
-            .mipLevelCount = level_count,
+            .size = {.width = prepared.width,
+                     .height = prepared.height,
+                     .depthOrArrayLayers = 1},
+            .format = format,
+            .mipLevelCount = static_cast<uint32_t>(prepared.levels.size()),
             .sampleCount = 1,
         };
 
@@ -473,140 +184,62 @@ namespace voilut
         try
         {
             new_texture = context_.device.CreateTexture(&texDesc);
-            if (new_texture == nullptr)
+            if (!new_texture)
             {
-                return std::unexpected(
-                    std::string("创建图像纹理失败（显存不足或设备丢失）"));
+                return std::unexpected(std::string("创建图像纹理失败（显存不足或设备丢失）"));
             }
-
-            // 第 0 层直接写（可能是降采样后的）原图；其后每层由上一层 2×2 盒式滤波得到。
-            if (use_u8)
+            for (uint32_t level = 0; level < prepared.levels.size(); ++level)
             {
+                const uint32_t level_width = prepared.level_width(level);
+                const uint32_t level_height = prepared.level_height(level);
+                const size_t expected = static_cast<size_t>(level_width) * level_height *
+                                        bytes_per_pixel;
+                const std::vector<uint8_t> &data = prepared.levels[level];
+                if (data.size() < expected)
                 {
-                    const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
-                    const wgpu::TexelCopyBufferLayout layout{
-                        .offset = 0,
-                        .bytesPerRow = tex_width,
-                        .rowsPerImage = tex_height,
-                    };
-                    const wgpu::Extent3D write_size{
-                        .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
-                    context_.device.GetQueue().WriteTexture(&destination, upload_u8.data(),
-                                                            upload_u8.size(), &layout,
-                                                            &write_size);
+                    return std::unexpected(std::format("第 {} 层 mipmap 数据长度不足", level));
                 }
-
-                std::span<const uint8_t> source = upload_u8;
-                uint32_t source_width = tex_width;
-                uint32_t source_height = tex_height;
-                std::vector<uint8_t> level_pixels;
-                for (uint32_t level = 1; level < level_count; ++level)
-                {
-                    uint32_t level_width = 1;
-                    uint32_t level_height = 1;
-                    std::vector<uint8_t> next = downsample_2x2_u8(source, source_width,
-                                                                  source_height, level_width,
-                                                                  level_height);
-
-                    const wgpu::TexelCopyTextureInfo destination{
-                        .texture = new_texture,
-                        .mipLevel = level,
-                    };
-                    const wgpu::TexelCopyBufferLayout layout{
-                        .offset = 0,
-                        .bytesPerRow = level_width,
-                        .rowsPerImage = level_height,
-                    };
-                    const wgpu::Extent3D write_size{
-                        .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
-                    context_.device.GetQueue().WriteTexture(&destination, next.data(),
-                                                            next.size(), &layout, &write_size);
-
-                    level_pixels = std::move(next);
-                    source = level_pixels;
-                    source_width = level_width;
-                    source_height = level_height;
-                }
-            }
-            else
-            {
-                {
-                    const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
-                    const wgpu::TexelCopyBufferLayout layout{
-                        .offset = 0,
-                        .bytesPerRow = tex_width * 2,
-                        .rowsPerImage = tex_height,
-                    };
-                    const wgpu::Extent3D write_size{
-                        .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
-                    context_.device.GetQueue().WriteTexture(&destination, upload_pixels.data(),
-                                                            upload_pixels.size() * sizeof(uint16_t),
-                                                            &layout, &write_size);
-                }
-
-                std::span<const uint16_t> source = upload_pixels;
-                uint32_t source_width = tex_width;
-                uint32_t source_height = tex_height;
-                std::vector<uint16_t> level_pixels;
-                for (uint32_t level = 1; level < level_count; ++level)
-                {
-                    uint32_t level_width = 1;
-                    uint32_t level_height = 1;
-                    std::vector<uint16_t> next = downsample_2x2(source, source_width,
-                                                                source_height, level_width,
-                                                                level_height);
-
-                    const wgpu::TexelCopyTextureInfo destination{
-                        .texture = new_texture,
-                        .mipLevel = level,
-                    };
-                    const wgpu::TexelCopyBufferLayout layout{
-                        .offset = 0,
-                        .bytesPerRow = level_width * 2,
-                        .rowsPerImage = level_height,
-                    };
-                    const wgpu::Extent3D write_size{
-                        .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
-                    context_.device.GetQueue().WriteTexture(
-                        &destination, next.data(), next.size() * sizeof(uint16_t), &layout,
-                        &write_size);
-
-                    level_pixels = std::move(next);
-                    source = level_pixels;
-                    source_width = level_width;
-                    source_height = level_height;
-                }
+                const wgpu::TexelCopyTextureInfo destination{
+                    .texture = new_texture,
+                    .mipLevel = level,
+                };
+                const wgpu::TexelCopyBufferLayout layout{
+                    .offset = 0,
+                    .bytesPerRow = level_width * bytes_per_pixel,
+                    .rowsPerImage = level_height,
+                };
+                const wgpu::Extent3D write_size{
+                    .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
+                context_.device.GetQueue().WriteTexture(&destination, data.data(), data.size(),
+                                                        &layout, &write_size);
             }
         }
         catch (const std::bad_alloc &)
         {
-            return std::unexpected(std::string("内存不足：生成 mipmap 时分配失败"));
+            return std::unexpected(std::string("内存不足：创建纹理时分配失败"));
         }
 
-        const wgpu::BindGroupEntry entry{
-            .binding = 0,
-            .textureView = new_texture.CreateView(),
-        };
+        const wgpu::BindGroupEntry entry{.binding = 0,
+                                         .textureView = new_texture.CreateView()};
         const wgpu::BindGroupDescriptor bgDesc{
             .layout = image_pipeline_.GetBindGroupLayout(1),
             .entryCount = 1,
             .entries = &entry,
         };
         wgpu::BindGroup new_bind_group = context_.device.CreateBindGroup(&bgDesc);
-        if (new_bind_group == nullptr)
+        if (!new_bind_group)
         {
             return std::unexpected(std::string("创建纹理绑定组失败（显存不足或设备丢失）"));
         }
 
-        // 全部资源就绪后再提交，失败时保留旧图像。
         image_texture_ = std::move(new_texture);
         image_bind_group_ = std::move(new_bind_group);
-        image_width_ = image_width;
-        image_height_ = image_height;
-        preview_scale_ = new_preview_scale;
-        params_.source_width = static_cast<float>(image_width);
-        params_.source_height = static_cast<float>(image_height);
-        params_.value_type = 0.0f;
+        image_width_ = prepared.image_width;
+        image_height_ = prepared.image_height;
+        preview_scale_ = prepared.preview_scale;
+        params_.source_width = static_cast<float>(prepared.image_width);
+        params_.source_height = static_cast<float>(prepared.image_height);
+        params_.value_type = prepared.type == TextureDataType::F32 ? 1.0f : 0.0f;
         clear_detail();
         update_quad();
         return {};
@@ -616,169 +249,13 @@ namespace voilut
         uint32_t image_width, uint32_t image_height, std::span<const float> pixels,
         std::optional<std::pair<uint32_t, uint32_t>> data_size)
     {
-        if (image_width == 0 || image_height == 0)
+        auto prepared = prepare_texture_f32(image_width, image_height, pixels, data_size,
+                                            context_.max_texture_dimension);
+        if (!prepared)
         {
-            return std::unexpected(std::string("图像尺寸为 0"));
+            return std::unexpected(prepared.error());
         }
-
-        // 先完成所有校验与新纹理构建，全部成功后再提交成员，失败时保留当前图像。
-        uint32_t new_preview_scale = 1;
-
-        std::span<const float> upload_pixels = pixels;
-        std::vector<float> reduced;
-        uint32_t tex_width = image_width;
-        uint32_t tex_height = image_height;
-        if (data_size)
-        {
-            tex_width = data_size->first;
-            tex_height = data_size->second;
-            if (tex_width == 0 || tex_height == 0 ||
-                tex_width > context_.max_texture_dimension ||
-                tex_height > context_.max_texture_dimension)
-            {
-                return std::unexpected(std::format(
-                    "浮点预览纹理尺寸 {}×{} 非法（上限 {}）", tex_width, tex_height,
-                    context_.max_texture_dimension));
-            }
-            if (pixels.size() < static_cast<size_t>(tex_width) * tex_height)
-            {
-                return std::unexpected(std::string("浮点预览像素数据长度不足"));
-            }
-            new_preview_scale = std::max(
-                1u, static_cast<uint32_t>(std::lround(
-                        static_cast<double>(image_width) / tex_width)));
-        }
-        else
-        {
-            if (pixels.size() < static_cast<size_t>(image_width) * image_height)
-            {
-                return std::unexpected(std::string("浮点像素数据长度不足"));
-            }
-            try
-            {
-                if (image_width > context_.max_texture_dimension ||
-                    image_height > context_.max_texture_dimension)
-                {
-                    const uint32_t factor = std::max(
-                        (image_width + context_.max_texture_dimension - 1) /
-                            context_.max_texture_dimension,
-                        (image_height + context_.max_texture_dimension - 1) /
-                            context_.max_texture_dimension);
-                    uint32_t reduced_width = 1;
-                    uint32_t reduced_height = 1;
-                    reduced = downsample_f32(pixels, image_width, image_height, factor,
-                                             reduced_width, reduced_height);
-                    upload_pixels = reduced;
-                    tex_width = reduced_width;
-                    tex_height = reduced_height;
-                    new_preview_scale = factor;
-                }
-            }
-            catch (const std::bad_alloc &)
-            {
-                return std::unexpected(std::string("内存不足：生成浮点大图预览时分配失败"));
-            }
-        }
-
-        const uint32_t level_count = mip_level_count(tex_width, tex_height);
-        wgpu::TextureDescriptor texDesc{
-            .usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst,
-            .dimension = wgpu::TextureDimension::e2D,
-            .size = {.width = tex_width, .height = tex_height, .depthOrArrayLayers = 1},
-            .format = kFloatImageFormat,
-            .mipLevelCount = level_count,
-            .sampleCount = 1,
-        };
-
-        wgpu::Texture new_texture;
-        try
-        {
-            new_texture = context_.device.CreateTexture(&texDesc);
-            if (new_texture == nullptr)
-            {
-                return std::unexpected(
-                    std::string("创建浮点图像纹理失败（显存不足或设备丢失）"));
-            }
-
-            {
-                const wgpu::TexelCopyTextureInfo destination{.texture = new_texture};
-                const wgpu::TexelCopyBufferLayout layout{
-                    .offset = 0,
-                    .bytesPerRow = tex_width * static_cast<uint32_t>(sizeof(float)),
-                    .rowsPerImage = tex_height,
-                };
-                const wgpu::Extent3D write_size{
-                    .width = tex_width, .height = tex_height, .depthOrArrayLayers = 1};
-                context_.device.GetQueue().WriteTexture(
-                    &destination, upload_pixels.data(), upload_pixels.size() * sizeof(float),
-                    &layout, &write_size);
-            }
-
-            std::span<const float> source = upload_pixels;
-            uint32_t source_width = tex_width;
-            uint32_t source_height = tex_height;
-            std::vector<float> level_pixels;
-            for (uint32_t level = 1; level < level_count; ++level)
-            {
-                uint32_t level_width = 1;
-                uint32_t level_height = 1;
-                std::vector<float> next = downsample_2x2_float(source, source_width,
-                                                               source_height, level_width,
-                                                               level_height);
-
-                const wgpu::TexelCopyTextureInfo destination{
-                    .texture = new_texture,
-                    .mipLevel = level,
-                };
-                const wgpu::TexelCopyBufferLayout layout{
-                    .offset = 0,
-                    .bytesPerRow = level_width * static_cast<uint32_t>(sizeof(float)),
-                    .rowsPerImage = level_height,
-                };
-                const wgpu::Extent3D write_size{
-                    .width = level_width, .height = level_height, .depthOrArrayLayers = 1};
-                context_.device.GetQueue().WriteTexture(&destination, next.data(),
-                                                        next.size() * sizeof(float), &layout,
-                                                        &write_size);
-
-                level_pixels = std::move(next);
-                source = level_pixels;
-                source_width = level_width;
-                source_height = level_height;
-            }
-        }
-        catch (const std::bad_alloc &)
-        {
-            return std::unexpected(std::string("内存不足：生成浮点 mipmap 时分配失败"));
-        }
-
-        const wgpu::BindGroupEntry entry{
-            .binding = 0,
-            .textureView = new_texture.CreateView(),
-        };
-        const wgpu::BindGroupDescriptor bgDesc{
-            .layout = image_pipeline_.GetBindGroupLayout(1),
-            .entryCount = 1,
-            .entries = &entry,
-        };
-        wgpu::BindGroup new_bind_group = context_.device.CreateBindGroup(&bgDesc);
-        if (new_bind_group == nullptr)
-        {
-            return std::unexpected(std::string("创建纹理绑定组失败（显存不足或设备丢失）"));
-        }
-
-        // 全部资源就绪后再提交，失败时保留旧图像。
-        image_texture_ = std::move(new_texture);
-        image_bind_group_ = std::move(new_bind_group);
-        image_width_ = image_width;
-        image_height_ = image_height;
-        preview_scale_ = new_preview_scale;
-        params_.source_width = static_cast<float>(image_width);
-        params_.source_height = static_cast<float>(image_height);
-        params_.value_type = 1.0f;
-        clear_detail();
-        update_quad();
-        return {};
+        return upload_prepared(*prepared);
     }
 
     std::expected<void, std::string> ImageRenderer::upload_detail(

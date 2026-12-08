@@ -43,9 +43,10 @@ cmake --build build-release
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest 必须 **9/9** 通过：
+CTest 必须 **10/10** 通过：
 
 - `window_model_test`
+- `texture_prepare_test`（降采样 / 8 位收窄 / mipmap）
 - `decode_test`
 - `region_source_test`
 - `detail_cache_test`
