@@ -53,6 +53,9 @@
 - 输入框/弹窗获得焦点时不再触发调窗快捷键与滚轮缩放；无图启动时探针不再
   对 0×0 占位图像做除零/NaN 取样。
 - 关闭「记住窗值」后不再恢复历史窗值；加载中连续翻页不再丢步。
+- macOS / Apple Clang 21：细节批量读取避开 libc++ 中 `std::expected` 隐藏友元的
+  约束自递归（`vector<expected>` 的范围 for、`vector<future<expected>>` 扩容），
+  改用下标遍历与 `std::future<void>` 写回结果。
 
 ### 新增
 
@@ -71,6 +74,8 @@
   DICOM 区域读取与预览。
 - `detail_cache_test` 覆盖请求区域尺寸（1600×900 等非 2048² 的情况）。
 - `full-build.yml`：main 分支/手动触发完整构建与全部 CTest。
+- `scripts/build_macos.sh`：macOS 发行构建（嵌入着色器、CTest、strip、
+  ad-hoc 签名与 `otool -L` 依赖检查）。
 - model-only 门禁现在也编译 detail_cache / detail_integration 测试。
 
 ## [0.1.0] - 2026-12-07

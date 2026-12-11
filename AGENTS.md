@@ -83,6 +83,10 @@
   - GCC 17 对 `uint64_t{X}` 形式的 constexpr 花括号初始化会 ICE，abseil 里那处
     必须保持 `static_cast<uint64_t>(X)` 写法。
   - Dawn 的 `tint/utils/rtti/traits.h` 必须补 `#include <sstream>`。
+  - Apple Clang 21 / libc++ 下，`std::vector<std::expected<...>>` 的范围 for
+    以及 `std::vector<std::future<std::expected<...>>>` 的扩容会触发 expected
+    隐藏友元的约束自递归。`app_ops.cxx` 的细节读取因此使用下标遍历 +
+    `std::future<void>` 直接写结果，不要改回范围 for / `future<expected>`。
 - Windows / MSVC 的已知约束（已处理，修改时不要回退）：
   - 源码是 UTF-8 无 BOM，项目目标必须带 `/utf-8`（`CMakeLists.txt` 已加）；
     否则中文区域按 GBK 解析，会把中文注释当成语法错误。
@@ -221,6 +225,9 @@
   脚本会安装静态依赖、构建、检查非系统 DLL 依赖并复制到 `dist/`。
 - Linux 一键发行：`bash scripts/build_linux.sh`（构建 + CTest + strip + 依赖检查，
   产物 `dist/windower`）。
+- macOS 一键发行：`bash scripts/build_macos.sh`（Release + 嵌入着色器 + CTest +
+  strip + ad-hoc 签名 + `otool -L` 依赖检查，产物 `dist/windower`）。macOS 没有
+  `VOILUT_PORTABLE` 静态分支，Homebrew libtiff 仍是动态依赖。
 - 版本号在 `CMakeLists.txt` 的 `project(voilut VERSION ...)`，通过
   `VOILUT_VERSION` 宏传给 `windower`；`--version` / `--help` 走这条路径。
 - Windows 实机回归清单：`docs/windows-regression.md`（构建、单文件依赖、D3D12、

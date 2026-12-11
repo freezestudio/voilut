@@ -1231,8 +1231,12 @@ namespace voilut::app
             {
                 const bool is_float =
                     state->image->pixel_type == voilut::DecodedImage::PixelType::Float32;
-                for (auto &item : results)
+                // 不用范围 for：libc++ 的 std::expected 隐藏友元会参与迭代器的
+                // 重载解析，范围 for 在比较迭代器时会触发约束自递归（Apple Clang
+                // 21 报 “satisfaction of constraint depends on itself”）。
+                for (std::size_t i = 0; i < results.size(); ++i)
                 {
+                    auto &item = results[i];
                     if (!item)
                     {
                         std::println("细节读取失败：{}", item.error());
@@ -1422,22 +1426,26 @@ namespace voilut::app
             state->detail_future = std::async(
                 std::launch::async, [path, requests, frame, window]() {
                     DetailBatch results(requests.size());
-                    std::vector<std::future<std::expected<voilut::PixelRegion, std::string>>>
-                        futures;
+                    // 任务 future 用 void 而不是 expected：libc++ 的 vector 搬迁
+                    // future<expected<...>> 时会比较 reverse_iterator，而 expected
+                    // 的隐藏友元会被 ADL 拉进来并触发约束自递归（Apple Clang 21）。
+                    // 结果直接写进预先分配好的 results，每个线程只碰自己的下标。
+                    std::vector<std::future<void>> futures;
                     futures.reserve(requests.size());
-                    for (const voilut::Rect &request : requests)
+                    for (std::size_t i = 0; i < requests.size(); ++i)
                     {
+                        const voilut::Rect request = requests[i];
                         futures.push_back(std::async(
-                            std::launch::async, [path, request, frame]()
-                                -> std::expected<voilut::PixelRegion, std::string> {
+                            std::launch::async, [path, request, frame, &results, i]() {
                                 try
                                 {
                                     auto source = voilut::open_region_source(path);
                                     if (!source)
                                     {
-                                        return std::unexpected(source.error());
+                                        results[i] = std::unexpected(source.error());
+                                        return;
                                     }
-                                    return (*source)->read_region(
+                                    results[i] = (*source)->read_region(
                                         static_cast<uint32_t>(request.x),
                                         static_cast<uint32_t>(request.y),
                                         static_cast<uint32_t>(request.width),
@@ -1445,32 +1453,19 @@ namespace voilut::app
                                 }
                                 catch (const std::exception &error)
                                 {
-                                    return std::unexpected(
+                                    results[i] = std::unexpected(
                                         std::format("细节读取失败：{}", error.what()));
                                 }
                                 catch (...)
                                 {
-                                    return std::unexpected(
+                                    results[i] = std::unexpected(
                                         std::string("细节读取失败：未知异常"));
                                 }
                             }));
                     }
-                    for (size_t i = 0; i < futures.size(); ++i)
+                    for (auto &future : futures)
                     {
-                        try
-                        {
-                            results[i] = futures[i].get();
-                        }
-                        catch (const std::exception &error)
-                        {
-                            results[i] =
-                                std::unexpected(std::format("细节读取失败：{}", error.what()));
-                        }
-                        catch (...)
-                        {
-                            results[i] =
-                                std::unexpected(std::string("细节读取失败：未知异常"));
-                        }
+                        future.get();
                     }
                     if (window != nullptr)
                     {

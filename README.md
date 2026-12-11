@@ -52,7 +52,8 @@ voilut 把这一流程拆成可复用的库：解码 → 统计 → 定窗 → G
   常见压缩）、DICOM（GDCM，含压缩传输语法、WindowCenter/WindowWidth 标签、
   Rescale Slope/Intercept、多组 WindowCenter/WindowWidth 预设、PixelPaddingValue 排除）；
   多页 / 多帧可用滑块或 `,` `.` 逐帧切换（受内存上限）；支持 32 位浮点 TIFF
-- **Windows / Linux**：Dawn（Vulkan / D3D12）统一后端，两个平台共用同一套代码
+- **Windows / Linux / macOS**：Dawn 统一后端（Windows D3D12、Linux Vulkan、
+  macOS Metal），各平台共用同一套代码
 - **高 DPI 布局**：按系统内容缩放同步放大窗口、ImGui 样式、字体与面板固定尺寸，
   4K/200% 下仍保持 1280×720 的逻辑布局和可读字号
 
@@ -137,8 +138,13 @@ strip --strip-all build-release/windower    # 可选：去掉调试符号
 也可以直接用脚本（构建 + CTest + strip + 依赖检查）：
 
 ```bash
-bash scripts/build_linux.sh        # 产物：dist/windower
+bash scripts/build_linux.sh        # Linux：产物 dist/windower
+bash scripts/build_macos.sh        # macOS：产物 dist/windower
 ```
+
+macOS 没有 `VOILUT_PORTABLE` 的静态依赖链分支，脚本会嵌入着色器并做
+strip + ad-hoc 签名；Homebrew 的 libtiff 仍以动态库链接，脚本会在 `otool -L`
+检查中列出这些非系统依赖。
 
 - `VOILUT_EMBED_SHADERS=ON`：CMake 把 `shaders/*.wgsl` 转成 C++ 字节数组
   （`build-release/generated/embedded_shaders.h`）编进二进制。
@@ -174,6 +180,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 `
 |---|---|
 | Linux | glibc ≥ 构建机版本；Vulkan 1.1+ 驱动（`libvulkan.so.1`）；X11 或 Wayland 客户端库 |
 | Windows | Windows 10+（系统自带 `d3dcompiler_47.dll`）；D3D12 驱动 |
+| macOS | 支持 Metal 的 macOS；若构建时链接 Homebrew libtiff，运行机需 `brew install libtiff` |
 
 > glibc 不能静态链接：Dawn / GLFW 运行时用 `dlopen` 加载 Vulkan 与窗口系统库，
 > 静态 glibc 下会启动即崩溃（已实测）。要控制 glibc 下限，请在目标发行版对应的
